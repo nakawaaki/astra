@@ -1,0 +1,16 @@
+{
+  "name": "astra-desktop-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-app": "node prepare.js",
+    "start": "node prepare.js && electron build/app",
+    "dist": "node prepare.js && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "electron-updater": "6.8.11",
+    "esbuild": "0.28.2"
+  }
+}

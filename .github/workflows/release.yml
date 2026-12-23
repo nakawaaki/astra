@@ -1,0 +1,74 @@
+# Сборка и выпуск Astra.
+# Срабатывает, когда в main попадает новый код. Если версии из package.json ещё нет
+# среди выпусков, собирает установщик и публикует его. Приложения у друзей увидят обновление сами.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: release
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      fresh: ${{ steps.version.outputs.fresh }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm test
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "fresh=false" >> "$GITHUB_OUTPUT"
+            echo "Версия $version уже выпущена. Чтобы выпустить новую, увеличьте version в package.json." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "fresh=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.fresh == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run: { shell: bash }
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      CLOUDFLARED: 2026.12.2
+      CLOUDFLARED_SHA256: 6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+      - name: cloudflared
+        run: |
+          mkdir -p desktop/vendor
+          curl -fsSL -o desktop/vendor/cloudflared.exe "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED/cloudflared-windows-amd64.exe"
+          echo "$CLOUDFLARED_SHA256 *desktop/vendor/cloudflared.exe" | sha256sum -c -
+      - run: npm run dist
+        working-directory: desktop
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd desktop/dist
+          # Все файлы публикуются разом: приложение не застанет выпуск наполовину загруженным.
+          gh release create "v$VERSION" "Astra-Setup-$VERSION.exe" latest.yml \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Astra $VERSION" --generate-notes

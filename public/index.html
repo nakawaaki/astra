@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1c1e23">
+  <title>Astra</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<main id="auth" class="auth" hidden>
+  <form id="auth-form" class="auth-card">
+    <h1 class="app-name"></h1>
+    <p id="auth-lead" class="muted"></p>
+    <div id="auth-fields">
+      <label><span data-t="auth.name"></span>
+        <input name="name" autocomplete="username" maxlength="24" required>
+      </label>
+      <label><span data-t="auth.password"></span>
+        <input name="password" type="password" maxlength="200" required>
+      </label>
+      <p class="error" role="alert"></p>
+      <button class="primary" type="submit"></button>
+    </div>
+    <a id="auth-switch" href="/" data-t="auth.haveAccount"></a>
+    <select class="language" data-t-label="settings.language"></select>
+  </form>
+</main>
+
+<div id="chat" class="chat" hidden>
+  <nav id="sidebar" class="sidebar" data-t-label="channels.title">
+    <div class="side-head"><img src="/icon.png" width="26" height="26" alt=""><span class="app-name"></span></div>
+    <div class="lists">
+      <button id="open-invites" class="line" data-icon="invite" hidden><span data-t="invite.open"></span></button>
+      <section class="group" data-group="text">
+        <div class="group-head">
+          <button class="fold" aria-expanded="true"><span data-t="channels.title"></span><i data-icon="chevron"></i></button>
+          <button id="add-channel" class="icon" data-icon="plus" data-t-label="channels.add" hidden></button>
+        </div>
+        <ul id="channels"></ul>
+      </section>
+      <section class="group" data-group="voice">
+        <div class="group-head">
+          <button class="fold" aria-expanded="true"><span data-t="channels.voiceTitle"></span><i data-icon="chevron"></i></button>
+          <button id="add-voice" class="icon" data-icon="plus" data-t-label="channels.addVoice" hidden></button>
+        </div>
+        <ul id="voice-channels"></ul>
+      </section>
+    </div>
+    <div class="dock">
+      <div id="voice-bar" class="voice-bar" hidden>
+        <div class="voice-top">
+          <span class="wave" data-icon="signal"></span>
+          <div class="voice-text"><b id="voice-status" role="status"></b><small id="voice-place"></small></div>
+          <button id="voice-leave" class="icon danger" data-icon="leave" data-t-label="voice.leave"></button>
+        </div>
+        <button id="voice-share" class="wide" data-icon="screen"><span></span></button>
+      </div>
+      <div class="me">
+        <span id="me-avatar" class="avatar"></span>
+        <div class="me-text"><b id="me-name"></b><small id="me-status"></small></div>
+        <button id="voice-mic" class="icon"></button>
+        <button id="voice-sound" class="icon"></button>
+        <button id="open-settings" class="icon" data-icon="gear" data-t-label="settings.title"></button>
+      </div>
+    </div>
+  </nav>
+
+  <section class="room">
+    <header class="room-head">
+      <button id="show-channels" class="icon narrow-only" data-icon="menu" data-t-label="channels.show"></button>
+      <span class="room-hash" data-icon="hash"></span>
+      <h2 id="room-name"></h2>
+      <button id="show-members" class="icon" data-icon="members" data-t-label="members.title"></button>
+    </header>
+    <div class="columns">
+      <div class="main">
+        <p id="offline" class="offline" role="status" data-t="chat.offline" hidden></p>
+        <div id="voice-mini" class="voice-mini" hidden></div>
+        <div id="stage" class="stage" hidden>
+          <video id="stage-video" autoplay playsinline muted></video>
+          <div id="stage-canvas"></div>
+          <p id="stage-note" role="status"></p>
+          <div class="stage-bar">
+            <span id="stage-name"></span>
+            <button type="button" id="stage-full" class="icon" data-icon="full" data-t-label="screen.full"></button>
+            <button type="button" id="stage-close" class="icon" data-icon="close" data-t-label="common.close"></button>
+          </div>
+        </div>
+        <div id="log" class="log" tabindex="0" role="region" data-t-label="chat.messages"></div>
+        <button id="to-bottom" class="to-bottom" data-t="chat.newBelow" hidden></button>
+        <div class="composer-box">
+          <div id="attachments" class="attachments" hidden></div>
+          <form id="composer" class="composer">
+            <input id="file" type="file" accept="image/*" multiple hidden>
+            <button type="button" id="add-image" class="icon" data-icon="plus" data-t-label="chat.addImage"></button>
+            <textarea id="text" rows="1" maxlength="4000" data-t-label="chat.message"></textarea>
+            <button type="button" id="add-emoji" class="icon" data-icon="smile" data-t-label="chat.addEmoji"></button>
+            <button type="submit" class="icon" data-icon="send" data-t-label="chat.send"></button>
+          </form>
+        </div>
+      </div>
+      <aside id="members" class="members" data-t-label="members.title"></aside>
+    </div>
+  </section>
+  <div id="shade" class="shade"></div>
+</div>
+
+<dialog id="channel-dialog">
+  <form method="dialog">
+    <h3></h3>
+    <label><span data-t="channel.name"></span>
+      <input name="name" maxlength="32" autocomplete="off" required>
+    </label>
+    <p class="error" role="alert"></p>
+    <div class="row">
+      <button type="button" class="danger" data-delete data-t="channel.delete"></button>
+      <span class="grow"></span>
+      <button type="button" class="quiet" data-close data-t="common.cancel"></button>
+      <button type="submit" class="primary"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="invite-dialog">
+  <form method="dialog">
+    <h3 data-t="invite.title"></h3>
+    <div class="row fields">
+      <label><span data-t="invite.people"></span>
+        <select name="uses">
+          <option value="1" data-t="invite.one"></option>
+          <option value="5" data-t="invite.upTo" data-n="5" selected></option>
+          <option value="25" data-t="invite.upTo" data-n="25"></option>
+          <option value="" data-t="invite.unlimited"></option>
+        </select>
+      </label>
+      <label><span data-t="invite.term"></span>
+        <select name="days">
+          <option value="1" data-t="invite.day1"></option>
+          <option value="7" data-t="invite.day7" selected></option>
+          <option value="30" data-t="invite.day30"></option>
+          <option value="" data-t="invite.forever"></option>
+        </select>
+      </label>
+      <button type="submit" class="primary" data-t="invite.create"></button>
+    </div>
+    <p id="local-note" class="note" hidden></p>
+    <p class="error" role="alert"></p>
+    <ul id="invites"></ul>
+    <div class="row"><span class="grow"></span><button type="button" class="quiet" data-close data-t="common.close"></button></div>
+  </form>
+</dialog>
+
+<dialog id="settings-dialog">
+  <form method="dialog">
+    <h3 data-t="settings.title"></h3>
+    <div class="profile">
+      <span id="profile-avatar" class="avatar"></span>
+      <div><b id="profile-name"></b>
+        <div class="row"><button type="button" id="avatar-change" class="lamp-button" data-t="avatar.change"></button><button type="button" id="avatar-remove" class="quiet" data-t="avatar.remove"></button></div></div>
+      <input id="avatar-file" type="file" accept="image/*" hidden>
+    </div>
+    <label><span data-t="settings.language"></span>
+      <select class="language"></select>
+    </label>
+    <fieldset id="mic-settings">
+      <legend data-t="mic.title"></legend>
+      <label><span data-t="mic.input"></span><select name="input"></select></label>
+      <label id="output-row"><span data-t="mic.output"></span><select name="output"></select></label>
+      <div class="choices" role="radiogroup" data-t-label="mic.noise">
+        <span class="caption" data-t="mic.noise"></span>
+        <label class="check"><input type="radio" name="noise" value="smart"><span><b data-t="mic.smart"></b><small data-t="mic.smartText"></small></span></label>
+        <label id="strength-row" class="indent"><span><span data-t="mic.strength"></span>: <output id="mic-strength"></output></span><input type="range" name="strength" min="10" max="100" step="5"><span class="ends"><span data-t="mic.softer"></span><span data-t="mic.cleaner"></span></span></label>
+        <label class="check"><input type="radio" name="noise" value="standard"><span><b data-t="mic.standard"></b><small data-t="mic.standardText"></small></span></label>
+        <label class="check"><input type="radio" name="noise" value="rnnoise"><span><b data-t="mic.rnnoise"></b><small data-t="mic.rnnoiseText"></small></span></label>
+        <label class="check"><input type="radio" name="noise" value="off"><span><b data-t="mic.off"></b><small data-t="mic.offText"></small></span></label>
+      </div>
+      <label class="check"><input type="checkbox" name="echo"><span data-t="mic.echo"></span></label>
+      <label class="check"><input type="checkbox" name="gain"><span data-t="mic.gain"></span></label>
+      <label><span><span data-t="mic.volume"></span>: <output id="mic-volume"></output></span><input type="range" name="volume" min="0" max="200" step="5"></label>
+      <div class="row"><button type="button" id="mic-test" class="lamp-button"></button><div class="level" aria-hidden="true"><i id="mic-level"></i></div></div>
+      <p id="mic-note" class="muted small" data-t="mic.testNote" hidden></p>
+      <p class="error" role="alert"></p>
+    </fieldset>
+    <div class="row">
+      <button type="button" id="logout" class="danger" data-t="settings.logout"></button>
+      <span class="grow"></span>
+      <button type="submit" class="quiet" data-t="common.close"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="screen-dialog">
+  <form method="dialog">
+    <h3 data-t="screen.title"></h3>
+    <div class="choices" role="radiogroup" data-t-label="screen.quality">
+      <span class="caption" data-t="screen.quality"></span>
+      <div class="segments">
+        <label><input type="radio" name="quality" value="720"><span>720p</span></label>
+        <label><input type="radio" name="quality" value="1080"><span>1080p</span></label>
+      </div>
+    </div>
+    <div class="choices" role="radiogroup" data-t-label="screen.fps">
+      <span class="caption" data-t="screen.fps"></span>
+      <div class="segments">
+        <label><input type="radio" name="fps" value="30"><span>30</span></label>
+        <label><input type="radio" name="fps" value="60"><span>60</span></label>
+      </div>
+    </div>
+    <p id="screen-hint" class="muted small"></p>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" class="quiet" data-close data-t="common.cancel"></button>
+      <button type="submit" class="primary" data-t="screen.choose"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="image-dialog">
+  <form method="dialog"><img id="image-full" alt=""><button class="quiet" data-t="common.close"></button></form>
+</dialog>
+
+<div id="emoji" class="emoji" popover="auto"><div class="emoji-tabs"></div><div class="emoji-grid"></div></div>
+
+<dialog id="confirm-dialog">
+  <form method="dialog">
+    <h3></h3>
+    <p class="muted"></p>
+    <div class="row">
+      <span class="grow"></span>
+      <button value="no" class="quiet" data-t="common.cancel"></button>
+      <button value="yes" class="danger"></button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="alert" hidden></div>
+</body>
+</html>

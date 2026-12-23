@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>Astra</title>
+  <link rel="stylesheet" href="home.css">
+</head>
+<body>
+<main id="start" hidden>
+  <header>
+    <img src="icon.png" width="56" height="56" alt="">
+    <div><h1>Astra</h1><p data-t="lead"></p></div>
+    <select id="lang"><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option></select>
+  </header>
+  <p id="start-error" class="error" role="alert"></p>
+  <div class="choices">
+    <form id="host">
+      <h2 data-t="hostTitle"></h2>
+      <p id="host-text"></p>
+      <label class="check"><input type="checkbox" name="share"><span data-t="shareLabel"></span></label>
+      <p class="error" role="alert"></p>
+      <p class="ok" role="status"></p>
+      <button class="primary" type="submit" data-t="hostButton"></button>
+      <button class="link" type="button" id="import" data-t="importButton"></button>
+    </form>
+    <form id="join">
+      <h2 data-t="joinTitle"></h2>
+      <p data-t="joinText"></p>
+      <label><span data-t="joinLabel"></span><input name="url" autocomplete="off" spellcheck="false" placeholder="https://…"></label>
+      <p class="error" role="alert"></p>
+      <button class="primary" type="submit" data-t="joinButton"></button>
+    </form>
+  </div>
+</main>
+
+<main id="panel" hidden>
+  <section>
+    <h2 data-t="access"></h2>
+    <label class="check"><input type="checkbox" id="share"><span data-t="shareLabel"></span></label>
+    <p id="access" role="status"></p>
+    <div id="address-row" hidden>
+      <label><span data-t="address"></span>
+        <span class="row"><input id="address" readonly><button type="button" id="copy" data-t="copy"></button></span></label>
+      <p id="temp" class="muted" data-t="tempNote"></p>
+    </div>
+  </section>
+  <form id="permanent">
+    <h2 data-t="permTitle"></h2>
+    <p id="perm-text" class="muted"></p>
+    <span class="row"><input name="value" autocomplete="off" spellcheck="false" placeholder="https://my-pc.example.ts.net"><button type="submit" data-t="save"></button></span>
+    <p class="error" role="alert"></p><p class="ok" role="status"></p>
+  </form>
+  <form id="reset">
+    <h2 data-t="resetTitle"></h2>
+    <p class="muted" data-t="resetText"></p>
+    <span class="row"><input name="value" autocomplete="off" required><button type="submit" data-t="resetButton"></button></span>
+    <p class="error" role="alert"></p><p class="ok" role="status"></p><code id="password" hidden></code>
+  </form>
+  <button class="link" type="button" id="open-data" data-t="openData"></button>
+</main>
+<main id="picker" hidden>
+  <h2 data-t="pickTitle"></h2>
+  <p class="muted" data-t="pickText"></p>
+  <div id="sources"></div>
+  <button type="button" id="pick-cancel" data-t="cancel"></button>
+</main>
+<script src="home.js"></script>
+</body>
+</html>

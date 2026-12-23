@@ -1,0 +1,58 @@
+# Запуск на сервере: заполните .env (образец — .env.example) и выполните
+# docker compose up -d --build
+# Прежнее имя проекта: к нему привязаны тома с перепиской, поэтому после обновления она найдётся.
+name: dvorik
+
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      PUBLIC_URL: https://${DOMAIN:?укажите DOMAIN в .env}
+      TRUST_PROXY: "1"
+      APP_NAME: ${APP_NAME:-Astra}
+      TURN_HOST: ${DOMAIN}
+      TURN_SECRET: ${TURN_SECRET:?укажите TURN_SECRET в .env}
+    volumes:
+      - chat-data:/app/data
+
+  caddy: # сам получает и продлевает HTTPS-сертификат
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN} --to app:3000
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy-data:/data
+
+  turn: # пересылает голос тем, у кого не получается соединиться напрямую
+    image: coturn/coturn:alpine
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --external-ip=$$(detect-external-ip)
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49360
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${DOMAIN}
+      - --fingerprint
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --user-quota=40
+      # Через пересылку нельзя попасть во внутреннюю сеть сервера.
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+
+volumes:
+  chat-data:
+  caddy-data:
