@@ -49,24 +49,8 @@ try {
     const [address] = [...seen.values()];
     if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(address)) throw new Error('Странный адрес');
     const nonce = randomBytes(24).toString('base64url');
-    const { hostname } = new URL(address);
-    note(`Адрес: ${address}`);
-    const why = new Map();
-    const count = (k) => { why.set(k, (why.get(k) ?? 0) + 1); return null; };
-    const doh = async (server) => {
-      const r = await fetch(`https://${server}/dns-query?name=${hostname}&type=A`, { headers: { accept: 'application/dns-json' } }).then((x) => x.json());
-      return `${server}: код ${r.Status}, адресов ${r.Answer?.length ?? 0}`;
-    };
-    for (const d of ['cloudflare-dns.com']) note(await doh(d).catch((e) => `${d}: ${e.message}`));
-    let answer = null;
-    try {
-      answer = await until('Сервер отвечает по внешнему адресу', () => fetch(`${address}/api/prove/${nonce}`)
-        .then((r) => (r.ok ? r.json() : count(`HTTP ${r.status}`)), (e) => count(e.cause?.code ?? e.message)), 120);
-    } finally {
-      note(`Неудачные попытки: ${[...why].map(([k, n]) => `${k} ×${n}`).join(', ') || 'нет'}`);
-      note(await doh('cloudflare-dns.com').catch((e) => e.message));
-    }
-    const { sig } = answer;
+    // Адрес Cloudflare появляется в DNS не сразу. Приложение друга ждёт его так же.
+    const { sig } = await until('Сервер отвечает по внешнему адресу', () => fetch(`${address}/api/prove/${nonce}`).then((r) => r.ok && r.json()), 420);
     if (!checkProof(beacon.pub, nonce, address, sig)) throw new Error('Подпись сервера не сошлась');
     note('Подпись сервера верна');
   }

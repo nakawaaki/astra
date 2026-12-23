@@ -66,10 +66,10 @@ export function createFriend({ getConfig, save, relays, onWaiting, onOpen, curre
     }, { relays });
   }
 
-  // Сервер переехал, пока чат открыт. Новый адрес может заработать не сразу.
+  // Сервер переехал, пока чат открыт. Новый адрес Cloudflare начинает работать через 2–3 минуты, иногда дольше.
   async function move(origin) {
     const mine = ++run;
-    for (let i = 0; i < 30 && mine === run && address === origin; i++) {
+    for (let i = 0; i < 225 && mine === run && address === origin; i++) { // не меньше 15 минут
       if (await reach(origin)) { if (mine === run) await enter(origin); return; }
       await sleep(4000);
     }
