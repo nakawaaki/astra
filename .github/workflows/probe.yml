@@ -1,0 +1,22 @@
+name: probe
+on: { push: { branches: [probe] } }
+permissions: { contents: read }
+jobs:
+  dns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3] } }
+    steps:
+      - run: |
+          set +e
+          curl -fsSL -o cf https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64; chmod +x cf
+          mkdir w; echo hello > w/index.html; (cd w; python3 -m http.server 3000 >/dev/null 2>&1 &)
+          (./cf tunnel --no-autoupdate --url http://127.0.0.1:3000 2> log &)
+          for i in $(seq 60); do u=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' log | grep -v //api | head -1); [ -n "$u" ] && break; sleep 0.5; done
+          h=${u#https://}; t0=$(date +%s); ns=$(dig +short NS trycloudflare.com | head -1)
+          auth=""; for i in $(seq 70); do a=$(dig +short @$ns $h A | head -1); [ -n "$a" ] && { auth=$(( $(date +%s)-t0 )); break; }; sleep 3; done
+          soa=$(dig @$ns nope-$RANDOM.trycloudflare.com A | grep SOA | tail -1)
+          code=""; for i in $(seq 20); do code=$(curl -s -m 8 -o /dev/null -w '%{http_code}' $u); [ "$code" = 200 ] && break; sleep 3; done
+          forced=$(curl -s -m 8 -o /dev/null -w '%{http_code}' --resolve "$h:443:104.16.230.132" $u)
+          echo "::notice::ns=$ns auth_after=${auth:-never}s a=$a http=$code after $(( $(date +%s)-t0 ))s forced=$forced soa=$soa"
+          echo "::notice::$(grep -E 'ERR|WRN|Registered' log | head -8 | tr '\n' '|')"
