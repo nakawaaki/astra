@@ -1,0 +1,72 @@
+# Проверка в настоящей Windows перед выпуском: отправьте код в ветку next.
+name: live-check
+
+on:
+  push:
+    branches: [next]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run: { shell: bash }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUDFLARED: 2026.12.2
+      CLOUDFLARED_SHA256: 6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm test
+      - run: npm ci
+        working-directory: desktop
+      - name: build
+        run: |
+          mkdir -p desktop/vendor
+          curl -fsSL -o desktop/vendor/cloudflared.exe "https://github.com/cloudflare/cloudflared/releases/download/$CLOUDFLARED/cloudflared-windows-amd64.exe"
+          echo "$CLOUDFLARED_SHA256 *desktop/vendor/cloudflared.exe" | sha256sum -c -
+          cd desktop && npm run dist
+      - name: previous version
+        shell: pwsh
+        run: |
+          gh release download --repo $env:GITHUB_REPOSITORY --pattern "*.exe" --dir old
+          Start-Process -Wait (Get-Item old/*.exe) -ArgumentList '/S'
+          New-Item -ItemType Directory -Force "$env:APPDATA/Astra" | Out-Null
+          Set-Content "$env:APPDATA/Astra/config.json" '{"mode":"host","share":true,"lang":"ru"}'
+          $exe = "$env:LOCALAPPDATA/Programs/Astra/Astra.exe"
+          if (-not (Test-Path $exe)) { $exe = (Get-ChildItem "$env:LOCALAPPDATA/Programs" -Recurse -Filter Astra.exe | Select-Object -First 1).FullName }
+          "ASTRA_EXE=$exe" >> $env:GITHUB_ENV
+          Write-Output "::notice::Было: $((Get-Item $exe).VersionInfo.ProductVersion)"
+          Start-Process $exe
+      - run: node test/live.js seed
+      - name: update the way the app does it
+        shell: pwsh
+        run: |
+          Start-Process (Get-Item desktop/dist/Astra-Setup-*.exe) -ArgumentList '--updated','/S','--force-run'
+          $want = (Get-Content package.json | ConvertFrom-Json).version
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep 3
+            $v = (Get-Item $env:ASTRA_EXE -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+            if ($v -like "$want*" -and (Get-Process Astra -ErrorAction SilentlyContinue)) { Write-Output "::notice::Стало: $v, программа открылась сама"; exit 0 }
+          }
+          Write-Output "::error::Обновление не установилось (версия $v)"; exit 1
+      - run: node test/live.js verify
+      - name: screenshot
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $img.Save("$pwd/screen.png")
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screen, path: screen.png, retention-days: 3 }

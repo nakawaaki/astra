@@ -3,19 +3,41 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import WebSocket from 'ws';
+import WebSocket, { WebSocketServer } from 'ws';
+import http from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { createApp } from '../server/app.js';
+import { announce, createIdentity, follow, open, seal } from '../server/beacon.js';
+import { packName } from '../server/telegram.js';
 import { LANGS, TEXT } from '../public/i18n.js';
 
-let app, base, dir, ownerCode;
+let app, base, dir, ownerCode, bot;
+const TOKEN = '123456789:AAabcdefghijklmnopqrstuvwxyz0123456';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'astra-'));
-  app = createApp({ dataDir: dir, turnHost: 'turn.example', turnSecret: 'секрет' });
+  // Поддельный Telegram: один пак из картинки, анимации, видео и мусора.
+  const files = { a: PNG, b: gzipSync(JSON.stringify({ layers: [], w: 512, h: 512 })), c: Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0]), d: Buffer.from('<html>') };
+  bot = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const file = /^\/file\/bot[^/]+\/(\w)$/.exec(url.pathname)?.[1];
+    if (file) { res.end(files[file]); return; }
+    const method = url.pathname.split('/').at(-1), p = url.searchParams;
+    const ok = (result) => res.end(JSON.stringify({ ok: true, result }));
+    const bad = (code) => { res.statusCode = code; res.end(JSON.stringify({ ok: false })); };
+    if (!url.pathname.startsWith(`/bot${TOKEN}/`)) bad(401);
+    else if (method === 'getMe') ok({ id: 1 });
+    else if (method === 'getFile') ok({ file_path: p.get('file_id') });
+    else if (p.get('name') !== 'VikostVSpack') bad(400);
+    else ok({ name: 'VikostVSpack', title: 'Пак', stickers: ['a', 'b', 'c', 'd'].map((id) => ({ file_id: id, emoji: '🔥', thumbnail: { file_id: 'a' } })) });
+  });
+  await new Promise((r) => bot.listen(0, '127.0.0.1', r));
+  app = createApp({ dataDir: dir, desktop: true, telegramApi: `http://127.0.0.1:${bot.address().port}`, turnHost: 'turn.example', turnSecret: 'секрет' });
   ownerCode = app.ownerInvite();
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });
-after(async () => { await app.close(); rmSync(dir, { recursive: true, force: true }); });
+after(async () => { bot.close(); await app.close(); rmSync(dir, { recursive: true, force: true }); });
 
 function client() {
   let cookie = '';
@@ -208,6 +230,90 @@ test('картинка профиля: видна своим, старая уд�
   assert.equal(readdirSync(join(dir, 'uploads')).length, before);
 });
 
+test('стикеры: подключение, загрузка, отправка, удаление', async () => {
+  assert.equal(packName('https://t.me/addstickers/VikostVSpack'), 'VikostVSpack');
+  assert.equal(packName('https://evil.example/addstickers/x'), null);
+  assert.equal((await friend('POST', '/stickers', { link: 'VikostVSpack' })).error, 'telegramNone');
+  assert.equal((await friend('POST', '/telegram', { token: TOKEN })).status, 403);
+  assert.equal((await owner('POST', '/telegram', { token: TOKEN.replace('AA', 'BB') })).error, 'telegramToken');
+  assert.equal((await owner('POST', '/telegram', { token: TOKEN })).status, 200);
+  assert.ok(!JSON.stringify(await friend('GET', '/stickers')).includes(TOKEN));
+  assert.equal((await owner('POST', '/stickers', { link: 't.me/addstickers/Nope' })).error, 'packNotFound');
+
+  const before = readdirSync(join(dir, 'uploads')).length;
+  const ws = friend.ws();
+  await new Promise((r) => ws.on('open', r));
+  const loaded = next(ws, 'stickers');
+  assert.equal((await owner('POST', '/stickers', { link: 'https://t.me/addstickers/VikostVSpack' })).total, 4);
+  await loaded;
+  const [pack] = (await friend('GET', '/stickers')).packs;
+  assert.deepEqual(pack.stickers.map((s) => s.kind), ['image', 'lottie', 'video']); // мусор пропущен
+  assert.equal(readdirSync(join(dir, 'uploads')).length, before + 5);
+  const get = (id, c = friend) => fetch(`${base}/api/sticker/${id}`, { headers: { cookie: c.cookie() } });
+  assert.equal((await get(pack.stickers[1].id)).headers.get('content-type'), 'application/json');
+  assert.equal((await get(pack.stickers[1].thumb)).headers.get('content-type'), 'image/png');
+  assert.equal((await get(pack.stickers[0].id, client())).status, 401);
+  assert.equal((await owner('POST', '/stickers', { link: 'vikostvspack' })).error, 'packExists');
+
+  const sent = await friend('POST', '/channels/1/messages', { text: '', sticker: pack.stickers[0].id });
+  assert.equal(sent.message.sticker.kind, 'image');
+  assert.equal((await friend('DELETE', `/stickers/${pack.id}`)).status, 403);
+  assert.equal((await owner('DELETE', `/stickers/${pack.id}`)).status, 200);
+  assert.equal((await owner('GET', '/stickers')).packs.length, 0);
+  assert.equal((await get(pack.stickers[0].id)).status, 200); // отправленный остался
+  assert.equal((await get(pack.stickers[1].id)).status, 404);
+  assert.equal(readdirSync(join(dir, 'uploads')).length, before + 1);
+  assert.equal((await friend('POST', '/channels/1/messages', { text: '', sticker: pack.stickers[0].id })).error, 'stickerGone');
+  ws.close();
+});
+
+test('смена имени: уникальность, вход по новому имени', async () => {
+  assert.equal((await friend('POST', '/profile', { name: 'АНЯ' })).error, 'nameTaken');
+  assert.equal((await friend('POST', '/profile', { name: 'x' })).error, 'badName');
+  assert.equal((await friend('POST', '/profile', { name: 'Борис' })).name, 'Борис');
+  assert.ok((await owner('GET', '/state')).members.some((m) => m.name === 'Борис'));
+  assert.equal((await client()('POST', '/login', { name: 'борис', password: 'password2' })).status, 200);
+  assert.equal((await friend('POST', '/profile', { name: 'Боря' })).status, 200);
+});
+
+test('маячок: адрес доходит через узлы, подделка и чужой ключ не проходят', async () => {
+  assert.equal((await client()('GET', '/beacon')).status, 401);
+  const { beacon } = await friend('GET', '/beacon');
+  assert.ok(beacon.pub && beacon.key && !beacon.secret);
+
+  const id = createIdentity(), other = createIdentity();
+  const event = seal(id, 'https://a.example', 100);
+  assert.deepEqual(open(id, event), { url: 'https://a.example', at: 100 });
+  assert.equal(open(id, { ...event, created_at: 101 }), null);
+  assert.equal(open({ pub: id.pub, key: other.key }, event), null);
+  assert.equal(open(id, { ...seal({ ...other, key: id.key }, 'https://evil.example', 200), pubkey: id.pub }), null);
+  assert.ok(!JSON.stringify(event).includes('a.example'));
+
+  // Узел: хранит последнюю запись и рассылает новые. Второй адрес недоступен — это не мешает.
+  const relay = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let kept = null;
+  relay.on('connection', (ws) => ws.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m[0] === 'EVENT') { kept = m[1]; ws.send(JSON.stringify(['OK', kept.id, true, ''])); for (const c of relay.clients) if (c.sub) c.send(JSON.stringify(['EVENT', c.sub, kept])); }
+    if (m[0] === 'REQ') { ws.sub = m[1]; if (kept) ws.send(JSON.stringify(['EVENT', ws.sub, kept])); }
+  }));
+  await new Promise((r) => relay.on('listening', r));
+  const relays = [`ws://127.0.0.1:${relay.address().port}`, 'ws://127.0.0.1:9'];
+  const host = announce(id, { relays });
+  host.publish('https://one.example');
+  const got = [];
+  const until = async (n) => { for (let i = 0; i < 100 && got.length < n; i++) await new Promise((r) => setTimeout(r, 30)); };
+  await new Promise((r) => setTimeout(r, 200));
+  const friendSide = follow({ pub: id.pub, key: id.key }, (url) => got.push(url), { relays });
+  await until(1);
+  host.publish('https://two.example'); // в ту же секунду — всё равно новее
+  await until(2);
+  assert.deepEqual(got, ['https://one.example', 'https://two.example']);
+  host.close(); friendSide.close();
+  for (const c of relay.clients) c.terminate();
+  relay.close();
+});
+
 test('чужой сайт не может слать запросы и слушать чат', async () => {
   const r = await owner('POST', '/channels/1/messages', { text: 'x' }, { origin: 'https://evil.example' });
   assert.equal(r.status, 403);
@@ -289,10 +395,10 @@ test('переводы полные: у всех языков одни ключ�
   }
   const server = read('server/app.js');
   const used = [
-    'mic.input', 'mic.output', // собираются из частей
+    'err.telegramOffline', 'err.telegramFailed', 'mic.input', 'mic.output', // собираются из частей
     ...[...server.matchAll(/fail\(\d+, '(\w+)'/g), ...server.matchAll(/reason: '(\w+)'/g), ...server.matchAll(/leaveVoice\(\w+, '(\w+)'\)/g)].map((m) => `err.${m[1]}`),
     ...[...read('public/index.html').matchAll(/data-t(?:-label)?="([\w.]+)"/g)].map((m) => m[1]),
-    ...[...(read('public/app.js') + read('public/voice.js') + read('public/audio.js')).matchAll(/'((?:auth|common|settings|channels?|chat|members|invite|voice|mic|screen|avatar|err)\.\w+)'/g)].map((m) => m[1]),
+    ...[...(read('public/app.js') + read('public/voice.js') + read('public/audio.js') + read('public/stickers.js')).matchAll(/'((?:auth|common|settings|channels?|chat|members|invite|voice|mic|screen|avatar|profile|sounds|stickers|err)\.\w+)'/g)].map((m) => m[1]),
   ];
   assert.ok(used.length > 100);
   assert.deepEqual(used.filter((k) => !(k in TEXT.ru)), []);

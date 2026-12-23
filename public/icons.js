@@ -39,3 +39,8 @@ export function icon(...names) {
 export function fillIcons(root = document) {
   for (const node of root.querySelectorAll('[data-icon]')) node.prepend(icon(node.dataset.icon));
 }
+export function button(name, label, props = {}, ...more) {
+  const b = Object.assign(document.createElement('button'), { className: 'icon', title: label, ariaLabel: label, ...props });
+  b.append(icon(...[name].flat()), ...more);
+  return b;
+}

@@ -1,7 +1,9 @@
 import { createVoice } from './voice.js';
 import { changeSettings, devices, micSettings, openMic } from './audio.js';
 import { EMOJI, QUICK, onlyEmoji } from './emoji.js';
-import { fillIcons, icon } from './icons.js';
+import { button, fillIcons, icon } from './icons.js';
+import { changeSounds, play, soundFor, soundSettings } from './sounds.js';
+import { createStickerPanel, stickerView } from './stickers.js';
 import { LANGS, getLang, setLang, t, translatePage } from './i18n.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -50,7 +52,6 @@ function avatar(name, id, status = false) {
   if (status) node.append(el('i', { className: online.has(id) ? 'dot on' : 'dot' }));
   return node;
 }
-const button = (name, label, props = {}, ...more) => el('button', { className: 'icon', title: label, ariaLabel: label, ...props }, icon(...[name].flat()), ...more);
 
 function confirmAction(title, text, button) {
   const d = $('#confirm-dialog');
@@ -176,6 +177,7 @@ function connect() {
     $('#offline').hidden = true;
     await loadState();
     voice.onSocketOpen();
+    stickers.handle({ type: 'stickers' });
     if (!channels.some((c) => c.id === current)) await openChannel(channels[0].id);
     else await openChannel(current, true);
   });
@@ -268,6 +270,22 @@ function handle(event) {
       log.scrollTop = stick ? log.scrollHeight : top;
       break;
     }
+    case 'renamed': {
+      for (const x of [members.find((m) => m.id === event.userId), me.id === event.userId ? me : null]) if (x) x.name = event.name;
+      for (const m of messages) if (m.userId === event.userId) m.author = event.name;
+      const top = log.scrollTop, stick = atBottom();
+      renderMe();
+      renderMembers();
+      renderVoice();
+      renderStage();
+      if (messages.length) renderLog();
+      log.scrollTop = stick ? log.scrollHeight : top;
+      break;
+    }
+    case 'stickers':
+    case 'sticker-progress':
+      stickers.handle(event);
+      break;
     case 'public-url':
       publicUrl = event.publicUrl;
       if (inviteDialog.open) attempt(showInvites)();
@@ -374,6 +392,7 @@ function messageRow(m, prev) {
   row.dataset.id = m.id;
   row.append(el('div', { className: 'content' },
     m.text ? el('div', { className: `body${onlyEmoji(m.text) ? ' big' : ''}` }, ...linkify(m.text)) : null,
+    m.sticker ? stickerView(m.sticker) : null,
     m.images.length ? el('div', { className: 'images' }, ...m.images.map(imageThumb)) : null,
     reactionRow(m)));
   const acts = el('div', { className: 'acts' },
@@ -598,9 +617,32 @@ function showEmoji(list) {
   $('.emoji-grid', picker).replaceChildren(...list.map((e) => el('button', { type: 'button', textContent: e, onclick: () => chooseEmoji(e) })));
   $('.emoji-grid', picker).scrollTop = 0;
 }
+const stickers = createStickerPanel({
+  root: $('#sticker-view'), api, toast, confirm: confirmAction, getMe: () => me,
+  onSend: attempt(async (s) => {
+    picker.hidePopover();
+    const { message } = await api('POST', `/channels/${current}/messages`, { text: '', sticker: s.id });
+    if (message.channelId === current) { addMessage(message); log.scrollTop = log.scrollHeight; }
+  }),
+});
+function pickerTab(name) {
+  for (const x of ['emoji', 'stickers']) {
+    $(`#tab-${x}`).setAttribute('aria-selected', String(x === name));
+    $(x === 'emoji' ? '#emoji-view' : '#sticker-view').hidden = x !== name;
+  }
+  if (name === 'stickers') stickers.open();
+  try { localStorage.setItem('picker', name); } catch { /* не запомнится */ }
+}
+$('#tab-emoji').onclick = () => pickerTab('emoji');
+$('#tab-stickers').onclick = () => pickerTab('stickers');
+
 function openEmoji(anchor, done, once) {
   onEmoji = done;
   keepOpen = !once;
+  $('.picker-tabs').hidden = once; // реакцией может быть только эмодзи
+  let tab = 'emoji';
+  if (!once) try { tab = localStorage.getItem('picker') === 'stickers' ? 'stickers' : 'emoji'; } catch { /* эмодзи */ }
+  if (once) { $('#emoji-view').hidden = false; $('#sticker-view').hidden = true; } else pickerTab(tab);
   const start = [...new Set([...QUICK, ...recentEmoji()])];
   const tabs = [['🕘', [...start, ...EMOJI[0][1].filter((e) => !start.includes(e))]], ...EMOJI];
   $('.emoji-tabs', picker).replaceChildren(...tabs.map(([icon, list]) => el('button', { type: 'button', textContent: icon, onclick: () => showEmoji(list) })));
@@ -608,7 +650,10 @@ function openEmoji(anchor, done, once) {
   picker.showPopover();
   const a = anchor.getBoundingClientRect(), p = picker.getBoundingClientRect();
   const top = a.top - p.height - 8 >= 8 ? a.top - p.height - 8 : Math.min(a.bottom + 8, innerHeight - p.height - 8);
-  picker.style.top = `${Math.max(8, top)}px`;
+  // Из поля ввода окно растёт вверх: содержимое вкладки стикеров появляется чуть позже и меняет высоту.
+  picker.style.top = once ? `${Math.max(8, top)}px` : 'auto';
+  picker.style.bottom = once ? 'auto' : `${innerHeight - a.top + 8}px`;
+  picker.style.maxHeight = once ? '' : `${a.top - 16}px`;
   picker.style.left = `${Math.max(8, Math.min(a.left, innerWidth - p.width - 8))}px`;
 }
 $('#add-emoji').onclick = (e) => openEmoji(e.currentTarget, (emoji) => {
@@ -623,9 +668,9 @@ const voice = createVoice({
   send: (event) => { if (socket?.readyState === 1) socket.send(JSON.stringify(event)); },
   congested: () => socket?.readyState !== 1 || socket.bufferedAmount > 200 * 1024,
   sendPacket: (packet) => { if (socket?.readyState === 1 && (packet[0] === 1 || socket.bufferedAmount < 400 * 1024)) socket.send(packet); },
-  onScreen: () => renderStage(),
+  onScreen: () => { renderStage(); playChange(); },
   getIceServers: async () => (await api('GET', '/ice')).iceServers,
-  onChange: () => renderVoice(),
+  onChange: () => { renderVoice(); playChange(); },
   onTalking: () => paintTalking(),
   onNotice: toast,
 });
@@ -692,6 +737,22 @@ function renderVoice() {
   renderMe();
 }
 
+// Что прозвучит, решает разница между прошлым и нынешним состоянием.
+let heard = null;
+function playChange() {
+  if (!me) return;
+  const v = voice.state;
+  const mine = v.joined ? v.channelId : null;
+  const people = v.participants.filter((p) => p.channelId === mine && p.userId !== me.id);
+  const now = {
+    channel: mine, muted: v.muted, deafened: v.deafened, sharing: v.sharing, watching: v.watching?.peerId ?? null,
+    people: new Set(people.map((p) => p.userId)), live: new Set(people.filter((p) => p.sharing).map((p) => p.userId)),
+  };
+  const name = soundFor(heard, now);
+  heard = now;
+  if (name) play(name);
+}
+
 let callStart = null;
 function paintTime() {
   const node = $('#call-time');
@@ -703,7 +764,7 @@ function paintTime() {
 setInterval(paintTime, 1000);
 
 function renderMe() {
-  $('#me-name').textContent = $('#profile-name').textContent = me.name;
+  $('#me-name').textContent = me.name;
   $('#me-avatar').replaceWith(Object.assign(avatar(me.name, me.id, true), { id: 'me-avatar' }));
   $('#profile-avatar').replaceWith(Object.assign(avatar(me.name, me.id), { id: 'profile-avatar' }));
   $('#avatar-remove').hidden = !me.avatar;
@@ -788,7 +849,18 @@ function renderMembers() {
     [el('h3', { textContent: t(title, { n: list.length }) }), el('ul', {}, ...list.map(row))]));
 }
 
-// ---------- картинка профиля ----------
+// ---------- профиль ----------
+
+$('#profile-save').onclick = async () => {
+  const error = $('#profile-error');
+  error.textContent = '';
+  try {
+    const { name } = await api('POST', '/profile', { name: $('#profile-name').value });
+    $('#profile-name').value = name;
+    toast(t('profile.saved'));
+  } catch (e) { error.textContent = e.message; }
+};
+$('#profile-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#profile-save').click(); } };
 
 $('#avatar-change').onclick = () => $('#avatar-file').click();
 $('#avatar-remove').onclick = attempt(() => api('DELETE', '/avatar'));
@@ -922,7 +994,24 @@ $('form', inviteDialog).onsubmit = async (e) => {
 const settingsDialog = $('#settings-dialog'), micBox = $('#mic-settings');
 let testMic = null, testTimer = null;   // микрофон, открытый только для проверки
 
+$('#open-profile').onclick = () => { $('#open-settings').click(); $('#profile-name').focus(); };
+const soundBox = $('#sound-settings');
+function paintSounds() {
+  $('#sounds-volume').textContent = `${soundSettings.volume}%`;
+  $('#sounds-row').hidden = !soundSettings.on;
+}
+soundBox.addEventListener('input', (e) => {
+  changeSounds(e.target.name === 'on' ? { on: e.target.checked } : { volume: Number(e.target.value) });
+  paintSounds();
+});
+soundBox.addEventListener('change', () => play('join')); // сразу слышно, как громко
+
 $('#open-settings').onclick = () => {
+  $('#profile-name').value = me.name;
+  $('#profile-error').textContent = '';
+  soundBox.querySelector('[name=on]').checked = soundSettings.on;
+  soundBox.querySelector('[name=volume]').value = soundSettings.volume;
+  paintSounds();
   for (const name of ['echo', 'gain']) micField(name).checked = micSettings[name];
   micBox.querySelector(`[name=noise][value=${micSettings.noise}]`).checked = true;
   micField('volume').value = micSettings.volume;
@@ -956,7 +1045,7 @@ micBox.addEventListener('input', async (e) => {
   const f = e.target;
   if (!f.name) return;
   const value = f.type === 'checkbox' ? f.checked : f.type === 'range' ? Number(f.value) : f.value;
-  changeSettings({ [f.name]: value });
+  changeSettings({ [f.name]: value, ...(f.tagName === 'SELECT' ? { [`${f.name}Label`]: f.selectedOptions[0]?.textContent ?? '' } : {}) });
   paintMic();
   $('.error', micBox).textContent = '';
   if (f.name === 'output') { voice.outputChanged(); return; }
@@ -1008,6 +1097,7 @@ function applyLanguage() {
   renderTest();
   renderAttachments();
   if (settingsDialog.open) fillDevices();
+  stickers.render();
   if (messages.length) renderLog();
   else if ($('.empty', log)) $('.empty', log).textContent = t('chat.empty');
   log.scrollTop = stick ? log.scrollHeight : top;

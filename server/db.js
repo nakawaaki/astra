@@ -65,6 +65,25 @@ export function openDb(dir) {
       id TEXT NOT NULL UNIQUE,             -- файл в папке uploads
       mime TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sticker_packs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT UNIQUE,                    -- NULL, если пак удалён, но его стикеры ещё есть в переписке
+      title TEXT NOT NULL,
+      added_by INTEGER NOT NULL REFERENCES users(id),
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS stickers (
+      id TEXT PRIMARY KEY,                 -- файл в папке uploads
+      pack_id INTEGER NOT NULL REFERENCES sticker_packs(id),
+      position INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      kind TEXT NOT NULL,                  -- image | video | lottie
+      mime TEXT NOT NULL,
+      thumb TEXT,                          -- неподвижная картинка для списка
+      thumb_mime TEXT
+    );
+    CREATE INDEX IF NOT EXISTS stickers_by_pack ON stickers(pack_id, position);
     CREATE TABLE IF NOT EXISTS reactions (
       message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
       user_id INTEGER NOT NULL REFERENCES users(id),
@@ -73,6 +92,9 @@ export function openDb(dir) {
       PRIMARY KEY (message_id, emoji, user_id)
     );
   `);
+  if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'sticker')) {
+    db.exec('ALTER TABLE messages ADD COLUMN sticker TEXT REFERENCES stickers(id)');
+  }
   if (!db.prepare('SELECT 1 FROM channels LIMIT 1').get()) {
     db.prepare('INSERT INTO channels (name, created_at) VALUES (?, ?)').run('общий', Date.now());
   }

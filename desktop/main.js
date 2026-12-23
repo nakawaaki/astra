@@ -8,6 +8,8 @@ import { createApp } from '../server/app.js';
 import { openTunnel } from '../server/tunnel.js';
 import { parseAddress } from './address.js';
 import { TEXTS } from './texts.js';
+import { announce } from '../server/beacon.js';
+import { carrySession, createFriend, sameServer } from './friend.js';
 import { createUpdates } from './updates.js';
 
 const here = (name) => fileURLToPath(new URL(name, import.meta.url));
@@ -23,7 +25,7 @@ app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const configFile = join(app.getPath('userData'), 'config.json');
 const dataDir = join(app.getPath('userData'), 'data');
-let config = { mode: null, share: true, permanentUrl: '', serverUrl: '', lang: '' };
+let config = { mode: null, share: true, permanentUrl: '', serverUrl: '', lang: '', beacon: null, prefs: {} };
 try { config = { ...config, ...JSON.parse(readFileSync(configFile, 'utf8')) }; } catch { /* первый запуск */ }
 
 function save(change) {
@@ -36,7 +38,8 @@ const t = (key) => TEXTS[lang()][key];
 
 // ---------- сервер на этом компьютере ----------
 
-let host = null;        // { app, port }
+let host = null;        // { app, port, beacon }
+const relays = (!app.isPackaged && process.env.ASTRA_RELAYS?.split(',')) || undefined; // подмена узлов только для проверки
 let tunnel = null, tunnelStart = null, tunnelRun = 0, retryTimer = null;
 let access = 'off';     // off | starting | on | retry | missing
 let blocker = null;
@@ -60,6 +63,9 @@ async function startHost() {
   const chat = createApp({ dataDir, appName: 'Astra', desktop: true });
   try { host = { app: chat, port: await listen(chat.server) }; }
   catch (e) { await chat.close().catch(() => {}); throw e; }
+  host.beacon = announce(chat.identity, {
+    relays, last: Number(chat.setting('beacon-stamp')) || 0, onStamp: (at) => chat.saveSetting('beacon-stamp', at),
+  });
   blocker = powerSaveBlocker.start('prevent-app-suspension'); // не даём компьютеру уснуть
   applyAccess();
 }
@@ -68,6 +74,7 @@ async function stopHost() {
   if (!host) return;
   const old = host;
   host = null;
+  old.beacon.close();
   stopTunnel();
   if (blocker !== null) powerSaveBlocker.stop(blocker);
   blocker = null;
@@ -77,6 +84,7 @@ async function stopHost() {
 function setAccess(state, url = '') {
   access = state;
   host?.app.setPublicUrl(url);
+  if (host && url) host.beacon.publish(url); // друзья узнают новый адрес сами
   notifyPages();
 }
 
@@ -174,8 +182,27 @@ function createMain() {
   });
   win.on('closed', () => { win = null; app.quit(); });
   win.webContents.on('did-fail-load', (_, code, __, url, isMain) => {
-    if (isMain && code !== -3 && !isHome(url)) showHome(t('noServer'));
+    if (isMain && code !== -3 && !isHome(url)) lostPage();
   });
+  // Когда компьютер друга выключен, Cloudflare отвечает своей страницей с ошибкой.
+  win.webContents.on('did-navigate', (_, url, code) => { if (!isHome(url) && code >= 500) lostPage(); });
+}
+
+// ---------- друг: запомненный сервер ----------
+
+let waiting = null; // null | 'search' | 'offline'
+const friend = createFriend({
+  getConfig: () => config, save, relays, currentOrigin: () => (config.mode === 'join' ? chatOrigin : null),
+  onWaiting(offline) {
+    waiting = offline ? 'offline' : 'search';
+    if (isHome(win.webContents.getURL()) && !chatOrigin) notifyPages(); else showHome();
+  },
+  onOpen(origin) { waiting = null; openChat(origin, `${origin}/`); },
+});
+
+function lostPage() {
+  if (config.mode === 'join' && config.beacon) { chatOrigin = null; friend.resume(); }
+  else showHome(t('noServer'));
 }
 
 function showHome(error = '') {
@@ -325,6 +352,8 @@ async function switchServer() {
     panel?.close();
     await stopHost();
   }
+  friend.stop();
+  waiting = null;
   save({ mode: null });
   showHome();
 }
@@ -339,14 +368,26 @@ async function join_(raw) {
     const meta = await res.json();
     if (!res.ok || typeof meta?.name !== 'string') throw new Error('not astra');
   } catch { return { error: t('noServer') }; }
-  save({ mode: 'join', serverUrl: target.origin });
-  openChat(target.origin, target.url);
+  friend.stop();
+  waiting = null;
+  // Новая ссылка на знакомый сервер: заходим под своим именем, а не регистрируемся заново.
+  if (await sameServer(target.origin, config.beacon)) {
+    await carrySession(config.serverUrl, target.origin);
+    save({ mode: 'join', serverUrl: target.origin });
+    openChat(target.origin, `${target.origin}/`);
+  } else {
+    save({ mode: 'join', serverUrl: target.origin, beacon: null });
+    openChat(target.origin, target.url);
+  }
+  friend.remember(target.origin);
   return {};
 }
 
 const actions = {
   setLang: (code) => { if (TEXTS[code]) { save({ lang: code }); refreshMenu(); notifyPages(); } return {}; },
   join: join_,
+  resume() { save({ mode: 'join' }); friend.resume(); return {}; },
+  forget: () => switchServer().then(() => ({})),
   async host(share) {
     save({ mode: 'host', share: !!share });
     try { await startHost(); } catch (e) {
@@ -410,7 +451,7 @@ ipcMain.handle('astra:get', (e) => {
     text: TEXTS[lang()], lang: lang(), error: homeError, access,
     share: config.share, permanentUrl: config.permanentUrl, serverUrl: config.serverUrl,
     address: access === 'on' ? (config.permanentUrl || tunnel?.url || '') : '',
-    port: host?.port ?? 3000, hasData: existsSync(join(dataDir, 'chat.db')),
+    port: host?.port ?? 3000, hasData: existsSync(join(dataDir, 'chat.db')), waiting, canResume: !!config.beacon && config.mode !== 'join',
   };
 });
 ipcMain.handle('astra:run', (e, action, arg) => {
@@ -418,6 +459,14 @@ ipcMain.handle('astra:run', (e, action, arg) => {
   return actions[action](arg);
 });
 ipcMain.on('astra:lang-now', (e) => { e.returnValue = lang(); });
+// Настройки чата браузер хранит отдельно для каждого адреса. Держим копию, чтобы они пережили переезд сервера.
+const PREFS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice'];
+const isChat = (e) => { try { return !!chatOrigin && new URL(e.senderFrame.url).origin === chatOrigin; } catch { return false; } };
+ipcMain.on('astra:prefs-now', (e) => { e.returnValue = isChat(e) ? config.prefs : {}; });
+ipcMain.on('astra:prefs', (e, prefs) => {
+  if (!isChat(e) || !prefs || typeof prefs !== 'object') return;
+  save({ prefs: Object.fromEntries(PREFS.filter((k) => typeof prefs[k] === 'string' && prefs[k].length < 4000).map((k) => [k, prefs[k]])) });
+});
 ipcMain.on('astra:lang', (_, code) => { if (TEXTS[code] && code !== config.lang) actions.setLang(code); });
 
 const fromMain = (e) => !!win && e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame;
@@ -456,6 +505,11 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_, permission, origin, details) => allowed(permission, origin, details));
 
   session.defaultSession.setDisplayMediaRequestHandler(pickScreen);
+  // Появилась cookie входа — значит, друг вошёл. Самое время запомнить сервер.
+  session.defaultSession.cookies.on('changed', (_, c, __, removed) => {
+    if (removed || c.name !== 'session' || config.mode !== 'join' || !chatOrigin) return;
+    if (c.domain.replace(/^\./, '') === new URL(chatOrigin).hostname) friend.remember(chatOrigin);
+  });
 
   updates = createUpdates({
     onChange: showUpdateBar,
@@ -468,6 +522,8 @@ app.whenReady().then(async () => {
   if (config.mode === 'host') {
     const r = await actions.host(config.share);
     if (r.error) showHome(r.error);
+  } else if (config.mode === 'join' && config.beacon) {
+    friend.resume();
   } else if (config.mode === 'join' && config.serverUrl) {
     const r = await join_(config.serverUrl);
     if (r.error) showHome(r.error);

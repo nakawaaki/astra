@@ -37,8 +37,20 @@ const attenuation = () => (micSettings.strength >= 100 ? 100 : micSettings.stren
 
 // ---------- микрофон ----------
 
+// Номера устройств у каждого адреса сервера свои, а названия одинаковы. После переезда находим устройство по названию.
+async function matchDevices() {
+  if (!micSettings.input && !micSettings.output) return;
+  const { inputs, outputs } = await devices().catch(() => ({ inputs: [], outputs: [] }));
+  for (const [key, list] of [['input', inputs], ['output', outputs]]) {
+    if (!micSettings[key] || list.some((d) => d.deviceId === micSettings[key])) continue;
+    const same = list.find((d) => d.label && d.label === micSettings[`${key}Label`]);
+    if (same) changeSettings({ [key]: same.deviceId });
+  }
+}
+
 async function capture() {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error(t('voice.needHttps'));
+  await matchDevices();
   const audio = {
     echoCancellation: micSettings.echo,
     autoGainControl: micSettings.gain,

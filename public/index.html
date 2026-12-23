@@ -34,7 +34,6 @@
   <nav id="sidebar" class="sidebar" data-t-label="channels.title">
     <div class="side-head"><img src="/icon.png" width="26" height="26" alt=""><span class="app-name"></span></div>
     <div class="lists">
-      <button id="open-invites" class="line" data-icon="invite" hidden><span data-t="invite.open"></span></button>
       <section class="group" data-group="text">
         <div class="group-head">
           <button class="fold" aria-expanded="true"><span data-t="channels.title"></span><i data-icon="chevron"></i></button>
@@ -60,7 +59,7 @@
         <button id="voice-share" class="wide" data-icon="screen"><span></span></button>
       </div>
       <div class="me">
-        <span id="me-avatar" class="avatar"></span>
+        <button id="open-profile" data-t-label="profile.edit"><span id="me-avatar" class="avatar"></span></button>
         <div class="me-text"><b id="me-name"></b><small id="me-status"></small></div>
         <button id="voice-mic" class="icon"></button>
         <button id="voice-sound" class="icon"></button>
@@ -74,6 +73,7 @@
       <button id="show-channels" class="icon narrow-only" data-icon="menu" data-t-label="channels.show"></button>
       <span class="room-hash" data-icon="hash"></span>
       <h2 id="room-name"></h2>
+      <button id="open-invites" class="icon" data-icon="invite" data-t-label="invite.open" hidden></button>
       <button id="show-members" class="icon" data-icon="members" data-t-label="members.title"></button>
     </header>
     <div class="columns">
@@ -159,13 +159,22 @@
     <h3 data-t="settings.title"></h3>
     <div class="profile">
       <span id="profile-avatar" class="avatar"></span>
-      <div><b id="profile-name"></b>
+      <div>
+        <label><span data-t="profile.name"></span>
+          <span class="row"><input id="profile-name" maxlength="24" autocomplete="off" spellcheck="false"><button type="button" id="profile-save" class="primary" data-t="common.save"></button></span></label>
+        <p class="muted small" data-t="profile.note"></p>
+        <p id="profile-error" class="error" role="alert"></p>
         <div class="row"><button type="button" id="avatar-change" class="lamp-button" data-t="avatar.change"></button><button type="button" id="avatar-remove" class="quiet" data-t="avatar.remove"></button></div></div>
       <input id="avatar-file" type="file" accept="image/*" hidden>
     </div>
     <label><span data-t="settings.language"></span>
       <select class="language"></select>
     </label>
+    <fieldset id="sound-settings">
+      <legend data-t="sounds.title"></legend>
+      <label class="check"><input type="checkbox" name="on"><span><b data-t="sounds.on"></b><small data-t="sounds.text"></small></span></label>
+      <label id="sounds-row" class="indent"><span><span data-t="sounds.volume"></span>: <output id="sounds-volume"></output></span><input type="range" name="volume" min="0" max="100" step="5"></label>
+    </fieldset>
     <fieldset id="mic-settings">
       <legend data-t="mic.title"></legend>
       <label><span data-t="mic.input"></span><select name="input"></select></label>
@@ -223,7 +232,14 @@
   <form method="dialog"><img id="image-full" alt=""><button class="quiet" data-t="common.close"></button></form>
 </dialog>
 
-<div id="emoji" class="emoji" popover="auto"><div class="emoji-tabs"></div><div class="emoji-grid"></div></div>
+<div id="emoji" class="emoji" popover="auto">
+  <div class="picker-tabs" role="tablist">
+    <button type="button" role="tab" id="tab-emoji" data-t="chat.addEmoji"></button>
+    <button type="button" role="tab" id="tab-stickers" data-t="stickers.title"></button>
+  </div>
+  <div id="emoji-view"><div class="emoji-tabs"></div><div class="emoji-grid"></div></div>
+  <div id="sticker-view" hidden></div>
+</div>
 
 <dialog id="confirm-dialog">
   <form method="dialog">

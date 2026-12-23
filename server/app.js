@@ -4,13 +4,16 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
+import { createIdentity, prove } from './beacon.js';
 import { openDb } from './db.js';
+import { TelegramError, packName, readSticker, telegram } from './telegram.js';
 import {
   checkPassword, hashPassword, hashToken, makeLimiter, nameKey, newInviteCode, newToken,
 } from './auth.js';
 
 const DAY = 24 * 60 * 60 * 1000;
-const SESSION_MS = 30 * DAY;
+const SESSION_MS = 90 * DAY; // отсчитывается от последнего захода
+const MAX_PACKS = 50;
 const PAGE = 50;
 const MAX_TEXT = 4000;
 const MAX_BODY = 32 * 1024;
@@ -37,6 +40,9 @@ const STATIC = {
   '/vendor/deepfilter-worklet.js': file('vendor/deepfilter-worklet.js', 'text/javascript'),
   // Файл уже сжат. Номер в адресе меняем вместе с файлом, поэтому хранить его можно сколько угодно.
   '/vendor/deepfilter-1.wasm': file('vendor/deepfilter.wasm.br', 'application/wasm', { 'Content-Encoding': 'br', 'Cache-Control': 'public, max-age=31536000, immutable' }),
+  '/sounds.js': file('sounds.js', 'text/javascript'),
+  '/stickers.js': file('stickers.js', 'text/javascript'),
+  '/vendor/lottie.js': file('vendor/lottie.js', 'text/javascript'),
   '/video-relay.js': file('video-relay.js', 'text/javascript'),
   '/icons.js': file('icons.js', 'text/javascript'),
   '/vendor/LICENSES.txt': file('vendor/LICENSES.txt', 'text/plain'),
@@ -60,7 +66,7 @@ class HttpError extends Error {
 // Сервер отдаёт код ошибки, а текст на нужном языке подставляет страница (public/i18n.js, ключи err.*).
 const fail = (status, code, params) => { throw new HttpError(status, code, params); };
 
-export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustProxy = false, turnHost = '', turnSecret = '', desktop = false }) {
+export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustProxy = false, turnHost = '', turnSecret = '', desktop = false, telegramApi }) {
   const db = openDb(dataDir);
   const q = (sql) => db.prepare(sql);
   const sockets = new Set(); // у каждого ws есть .userId, .tokenHash и .voice
@@ -71,12 +77,21 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
   const uploadLimit = makeLimiter(20, 60 * 1000);
   const reactionLimit = makeLimiter(30, 10 * 1000);
 
+  const setting = (key) => q('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+  const saveSetting = (key, value) => q('INSERT INTO settings VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, String(value));
+
+  // По этому ключу друзья находят сервер, даже если его адрес сменился (см. beacon.js).
+  const identity = JSON.parse(setting('identity') ?? 'null') ?? createIdentity();
+  if (!setting('identity')) saveSetting('identity', JSON.stringify(identity));
+
   const uploadDir = join(dataDir, 'uploads');
   mkdirSync(uploadDir, { recursive: true });
   const removeFiles = (rows) => { for (const { id } of rows) rmSync(join(uploadDir, id), { force: true }); };
   // Картинки, которые загрузили, но так и не отправили, не копим.
   q('DELETE FROM files WHERE message_id IS NULL AND created_at < ?').run(Date.now() - DAY);
-  const known = new Set(q('SELECT id FROM files UNION SELECT id FROM avatars').all().map((f) => f.id));
+  dropUnusedStickers();
+  const known = new Set(q(`SELECT id FROM files UNION SELECT id FROM avatars UNION SELECT id FROM stickers
+    UNION SELECT thumb FROM stickers WHERE thumb IS NOT NULL`).all().map((f) => f.id));
   removeFiles(readdirSync(uploadDir).filter((id) => /^[\w-]{32}$/.test(id) && !known.has(id)).map((id) => ({ id })));
 
   // ---------- общие помощники ----------
@@ -133,8 +148,17 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
   const onlineIds = () => [...new Set([...sockets].map((ws) => ws.userId))];
   const broadcastOnline = () => broadcast({ type: 'online', ids: onlineIds() });
 
+  // Стикеры удалённых паков храним, только пока они есть в чьих-то сообщениях.
+  function dropUnusedStickers() {
+    const rows = q(`SELECT s.id, s.thumb FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id
+      WHERE p.name IS NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE sticker = s.id)`).all();
+    for (const { id } of rows) q('DELETE FROM stickers WHERE id = ?').run(id);
+    q('DELETE FROM sticker_packs WHERE name IS NULL AND NOT EXISTS (SELECT 1 FROM stickers WHERE pack_id = sticker_packs.id)').run();
+    removeFiles(rows.flatMap((r) => [{ id: r.id }, ...(r.thumb ? [{ id: r.thumb }] : [])]));
+  }
+
   const MESSAGE = `SELECT m.id, m.channel_id AS channelId, m.user_id AS userId, u.name AS author,
-    m.text, m.created_at AS createdAt FROM messages m JOIN users u ON u.id = m.user_id`;
+    m.text, m.sticker, m.created_at AS createdAt FROM messages m JOIN users u ON u.id = m.user_id`;
 
   const reactionsOf = (messageId) => {
     const byEmoji = new Map();
@@ -145,6 +169,7 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
   };
   const withExtras = (m) => ({
     ...m,
+    sticker: m.sticker ? q('SELECT id, kind, emoji, thumb FROM stickers WHERE id = ?').get(m.sticker) ?? null : null,
     images: q('SELECT id, width, height FROM files WHERE message_id = ? ORDER BY rowid').all(m.id),
     reactions: reactionsOf(m.id),
   });
@@ -232,7 +257,124 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     return {};
   });
 
-  route('GET', '/api/state', 'user', ({ user }) => ({
+  // Кто заходит хотя бы раз в 90 дней, тому не нужно снова вводить пароль.
+  function prolong(req, res, tokenHash) {
+    const next = Date.now() + SESSION_MS;
+    const done = q('UPDATE sessions SET expires_at = ? WHERE token_hash = ? AND expires_at < ?').run(next, tokenHash, next - DAY);
+    if (done.changes) res.setHeader('Set-Cookie', cookie(req, readToken(req), SESSION_MS / 1000));
+  }
+
+  // Ключ маячка получают только вошедшие участники.
+  route('GET', '/api/beacon', 'user', () => ({ beacon: desktop ? { pub: identity.pub, key: identity.key } : null }));
+
+  // Подписываем только собственный адрес, иначе ответ можно было бы предъявить от чужого имени.
+  const proveLimit = makeLimiter(30, 60 * 1000);
+  route('GET', '/api/prove/:code', 'any', ({ req, arg }) => {
+    if (!proveLimit(clientIp(req))) fail(429, 'tooFast');
+    if (arg.length < 16 || arg.length > 64) fail(400, 'badRequest');
+    const own = publicUrl ? new URL(publicUrl).origin : `http://${req.socket.localAddress}:${req.socket.localPort}`;
+    return { sig: prove(identity, arg, own) };
+  });
+
+  route('POST', '/api/profile', 'user', ({ body, user }) => {
+    const name = cleanName(body.name);
+    if (q('SELECT 1 FROM users WHERE name_key = ? AND id != ?').get(nameKey(name), user.id)) fail(409, 'nameTaken');
+    q('UPDATE users SET name = ?, name_key = ? WHERE id = ?').run(name, nameKey(name), user.id);
+    broadcast({ type: 'renamed', userId: user.id, name });
+    return { name };
+  });
+
+  // ---------- стикеры ----------
+
+  route('GET', '/api/stickers', 'user', () => ({
+    telegram: !!setting('telegram'),
+    packs: q(`SELECT id, name, title, added_by AS addedBy FROM sticker_packs WHERE name IS NOT NULL ORDER BY id`).all()
+      .map((p) => ({ ...p, stickers: q('SELECT id, kind, emoji, thumb FROM stickers WHERE pack_id = ? ORDER BY position').all(p.id) })),
+  }));
+
+  route('POST', '/api/telegram', 'owner', async ({ body }) => {
+    const token = String(body.token ?? '').trim();
+    if (!/^\d{5,20}:[\w-]{30,60}$/.test(token)) fail(400, 'telegramToken');
+    try { await telegram(token, telegramApi).check(); } catch (e) { fail(400, e.code ?? 'telegramOffline'); }
+    saveSetting('telegram', token);
+    broadcast({ type: 'stickers' });
+    return {};
+  });
+
+  const importing = new Set();
+  route('POST', '/api/stickers', 'user', async ({ body, user }) => {
+    if (!setting('telegram')) fail(400, 'telegramNone');
+    const name = packName(body.link) ?? fail(400, 'packLink');
+    const id = name.toLowerCase();
+    const exists = () => q('SELECT 1 FROM sticker_packs WHERE lower(name) = ?').get(id);
+    if (exists()) fail(409, 'packExists');
+    if (importing.size) fail(409, 'packBusy');
+    if (q('SELECT COUNT(*) AS n FROM sticker_packs WHERE name IS NOT NULL').get().n >= MAX_PACKS) fail(400, 'manyPacks', { max: MAX_PACKS });
+    importing.add(id);
+    const api = telegram(setting('telegram'), telegramApi);
+    let set;
+    try { set = await api.pack(name); } catch (e) { importing.delete(id); fail(400, e instanceof TelegramError ? e.code : 'telegramFailed'); }
+    // Пак качается минуту и дольше, поэтому отвечаем сразу, а о ходе загрузки сообщаем событиями.
+    loadPack(api, set, user).catch((e) => {
+      if (!(e instanceof TelegramError)) console.error('Стикеры:', e.name);
+      broadcast({ type: 'sticker-progress', error: e instanceof TelegramError ? e.code : 'telegramFailed', userId: user.id });
+    }).finally(() => importing.delete(id));
+    return { title: set.title, total: set.stickers.length };
+  });
+
+  async function loadPack(api, set, user) {
+    const list = set.stickers.slice(0, 200);
+    const ready = new Array(list.length), saved = [];
+    let next = 0, done = 0, failed = null, told = 0;
+    const store = (data) => { const id = randomBytes(24).toString('base64url'); writeFileSync(join(uploadDir, id), data); saved.push({ id }); return id; };
+    const worker = async () => {
+      while (next < list.length && !failed && !closing) {
+        const i = next++;
+        try {
+          const s = list[i];
+          const main = await readSticker(await api.download(s.file_id));
+          if (main) {
+            let thumb = null;
+            if (main.kind !== 'image' && s.thumbnail) thumb = await readSticker(await api.download(s.thumbnail.file_id)).catch(() => null);
+            if (thumb?.kind !== 'image') thumb = null;
+            ready[i] = { ...main, emoji: String(s.emoji ?? '').slice(0, 16), id: store(main.data), thumb: thumb && store(thumb.data), thumbMime: thumb?.mime ?? null };
+          }
+        } catch (e) { failed = e; }
+        done++;
+        if (Date.now() - told > 300) { told = Date.now(); broadcast({ type: 'sticker-progress', title: set.title, done, total: list.length, userId: user.id }); }
+      }
+    };
+    await Promise.all(Array.from({ length: 5 }, worker));
+    if (closing) return;
+    const good = ready.filter(Boolean);
+    if (failed || !good.length) { removeFiles(saved); throw failed ?? new TelegramError('packNotFound'); }
+    transaction(() => {
+      const pack = q('INSERT INTO sticker_packs (name, title, added_by, created_at) VALUES (?, ?, ?, ?)')
+        .run(set.name, String(set.title).slice(0, 128), user.id, Date.now()).lastInsertRowid;
+      good.forEach((s, i) => q('INSERT INTO stickers VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(s.id, pack, i, s.emoji, s.kind, s.mime, s.thumb, s.thumbMime));
+    });
+    broadcast({ type: 'sticker-progress', finished: true, userId: user.id });
+    broadcast({ type: 'stickers' });
+  }
+
+  route('DELETE', '/api/stickers/:id', 'user', ({ arg, user }) => {
+    const p = q('SELECT added_by FROM sticker_packs WHERE id = ? AND name IS NOT NULL').get(arg) ?? fail(404, 'packNotFound');
+    if (p.added_by !== user.id && !user.isOwner) fail(403, 'notYourPack');
+    q('UPDATE sticker_packs SET name = NULL WHERE id = ?').run(arg);
+    dropUnusedStickers();
+    broadcast({ type: 'stickers' });
+    return {};
+  });
+
+  route('GET', '/api/sticker/:code', 'user', async ({ arg, res }) => {
+    const mime = q('SELECT mime FROM stickers WHERE id = ?').get(arg)?.mime
+      ?? q('SELECT thumb_mime AS mime FROM stickers WHERE thumb = ?').get(arg)?.mime ?? fail(404, 'notFound');
+    const data = await readFile(join(uploadDir, arg)).catch(() => fail(404, 'notFound'));
+    res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'private, max-age=31536000, immutable' });
+    res.end(data);
+  });
+
+  route('GET', '/api/state', 'user', ({ req, res, session, user }) => (prolong(req, res, session.tokenHash), {
     me: user,
     publicUrl,
     desktop,
@@ -271,13 +413,17 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     textChannelOr404(arg);
     const text = String(body.text ?? '').trim();
     const images = Array.isArray(body.images) ? [...new Set(body.images.map(String))] : [];
-    if (!text && !images.length) fail(400, 'emptyMessage');
+    const sticker = body.sticker == null ? null : String(body.sticker);
+    if (sticker && !q('SELECT 1 FROM stickers s JOIN sticker_packs p ON p.id = s.pack_id WHERE s.id = ? AND p.name IS NOT NULL').get(sticker)) {
+      fail(400, 'stickerGone');
+    }
+    if (!text && !images.length && !sticker) fail(400, 'emptyMessage');
     if (images.length > MAX_IMAGES) fail(400, 'manyImages', { max: MAX_IMAGES });
     if (text.length > MAX_TEXT) fail(400, 'longMessage', { max: MAX_TEXT });
     if (!messageLimit(user.id)) fail(429, 'tooFast');
     const id = transaction(() => {
-      const added = q('INSERT INTO messages (channel_id, user_id, text, created_at) VALUES (?, ?, ?, ?)')
-        .run(arg, user.id, text, Date.now()).lastInsertRowid;
+      const added = q('INSERT INTO messages (channel_id, user_id, text, created_at, sticker) VALUES (?, ?, ?, ?, ?)')
+        .run(arg, user.id, text, Date.now(), sticker).lastInsertRowid;
       for (const image of images) {
         const done = q('UPDATE files SET message_id = ? WHERE id = ? AND user_id = ? AND message_id IS NULL').run(added, image, user.id);
         if (!done.changes) fail(400, 'imageGone');
@@ -688,7 +834,9 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     return { name: user.name, password };
   }
 
+  let closing = false;
   function close() {
+    closing = true;
     clearInterval(heartbeat);
     for (const ws of sockets) ws.terminate();
     return new Promise((done) => {
@@ -697,5 +845,5 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     });
   }
 
-  return { server, ownerInvite, setPublicUrl, resetPassword, close };
+  return { server, ownerInvite, setPublicUrl, resetPassword, close, identity, setting, saveSetting };
 }

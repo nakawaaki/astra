@@ -14,6 +14,7 @@
     <select id="lang"><option value="ru">Русский</option><option value="uk">Українська</option><option value="en">English</option></select>
   </header>
   <p id="start-error" class="error" role="alert"></p>
+  <button type="button" id="resume" class="primary" data-t="resume" hidden></button>
   <div class="choices">
     <form id="host">
       <h2 data-t="hostTitle"></h2>
@@ -32,6 +33,13 @@
       <button class="primary" type="submit" data-t="joinButton"></button>
     </form>
   </div>
+</main>
+
+<main id="waiting" hidden>
+  <img src="icon.png" width="72" height="72" alt="">
+  <h2 id="wait-title"></h2>
+  <p id="wait-text" class="muted"></p>
+  <button type="button" id="wait-leave" data-t="menuSwitch"></button>
 </main>
 
 <main id="panel" hidden>

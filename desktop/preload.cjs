@@ -10,6 +10,20 @@ if (location.protocol === 'file:') {
 } else {
   // Чат (в том числе чужой сервер) доступа к приложению не получает. Только синхронизируем язык.
   try { localStorage.setItem('lang', ipcRenderer.sendSync('astra:lang-now')); } catch { /* не критично */ }
+  const KEYS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice'];
+  try {
+    const saved = ipcRenderer.sendSync('astra:prefs-now');
+    for (const k of KEYS) if (typeof saved[k] === 'string' && localStorage.getItem(k) === null) localStorage.setItem(k, saved[k]);
+    let last = '';
+    const keep = () => {
+      const now = {};
+      for (const k of KEYS) { const v = localStorage.getItem(k); if (v !== null) now[k] = v; }
+      const text = JSON.stringify(now);
+      if (text !== last) { last = text; ipcRenderer.send('astra:prefs', now); }
+    };
+    setInterval(keep, 4000);
+    window.addEventListener('pagehide', keep);
+  } catch { /* не критично */ }
   window.addEventListener('DOMContentLoaded', () => {
     const root = document.documentElement;
     new MutationObserver(() => ipcRenderer.send('astra:lang', root.lang)).observe(root, { attributeFilter: ['lang'] });

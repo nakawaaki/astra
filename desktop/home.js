@@ -8,7 +8,13 @@ async function render() {
   const { text } = state;
   document.documentElement.lang = state.lang;
   for (const n of document.querySelectorAll('[data-t]')) n.textContent = text[n.dataset.t];
-  $(isPicker ? '#picker' : isPanel ? '#panel' : '#start').hidden = false;
+  const view = isPicker ? '#picker' : isPanel ? '#panel' : state.waiting ? '#waiting' : '#start';
+  for (const v of ['#picker', '#panel', '#waiting', '#start']) $(v).hidden = v !== view;
+  if (state.waiting) {
+    $('#wait-title').textContent = text[state.waiting === 'search' ? 'waitSearch' : 'waitOffline'];
+    $('#wait-text').textContent = text[state.waiting === 'search' ? 'waitSearchText' : 'waitOfflineText'];
+  }
+  $('#resume').hidden = !state.canResume;
   if (isPanel) {
     $('#share').checked = state.share;
     $('#share').disabled = !!state.permanentUrl;
@@ -87,6 +93,8 @@ async function showSources() {
   };
   $('#sources').replaceChildren(...group(state.text.pickScreens, list.filter((s) => s.screen)), ...group(state.text.pickWindows, list.filter((s) => !s.screen)));
 }
+$('#resume').onclick = () => window.astra.run('resume');
+$('#wait-leave').onclick = () => window.astra.run('forget');
 $('#pick-cancel').onclick = () => window.close();
 
 window.astra.onUpdate(render);
