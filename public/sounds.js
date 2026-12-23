@@ -1,8 +1,15 @@
 // Звуки голосового чата. Каждый составлен из нескольких нот, готовых файлов нет.
 import { audioContext } from './audio.js';
 
-export const soundSettings = { on: true, volume: 50 };
-try { Object.assign(soundSettings, JSON.parse(localStorage.getItem('sounds') ?? '{}')); } catch { /* по умолчанию */ }
+export const SOUND_NAMES = ['join', 'leave', 'mute', 'unmute', 'deafen', 'undeafen', 'shareStart', 'shareStop', 'watchOpen', 'watchClose'];
+export const soundSettings = { volume: 50, off: [] }; // off — какие звуки человек отключил
+try {
+  const saved = JSON.parse(localStorage.getItem('sounds') ?? '{}');
+  if (typeof saved.volume === 'number') soundSettings.volume = saved.volume;
+  // Раньше был один общий выключатель.
+  if (saved.on === false) soundSettings.off = [...SOUND_NAMES];
+  else if (Array.isArray(saved.off)) soundSettings.off = SOUND_NAMES.filter((n) => saved.off.includes(n));
+} catch { /* по умолчанию */ }
 
 export function changeSounds(change) {
   Object.assign(soundSettings, change);
@@ -24,7 +31,7 @@ const SOUNDS = {
 };
 
 export function play(name) {
-  if (!soundSettings.on || !soundSettings.volume) return;
+  if (soundSettings.off.includes(name) || !soundSettings.volume) return;
   const c = audioContext();
   const start = c.currentTime + 0.02;
   const master = c.createGain();

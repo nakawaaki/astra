@@ -258,7 +258,7 @@ export async function relayReceiver() {
       decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: time, data: packet }));
       time += 20000;
     },
-    setMuted(on) { gain.gain.value = on ? 0 : 1; },
+    setVolume(value) { gain.gain.value = value; },
     close() { level.close(); node.port.postMessage('close'); node.disconnect(); gain.disconnect(); if (decoder.state !== 'closed') decoder.close(); },
   };
 }

@@ -10,7 +10,7 @@ if (location.protocol === 'file:') {
 } else {
   // Чат (в том числе чужой сервер) доступа к приложению не получает. Только синхронизируем язык.
   try { localStorage.setItem('lang', ipcRenderer.sendSync('astra:lang-now')); } catch { /* не критично */ }
-  const KEYS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice'];
+  const KEYS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice', 'theme', 'volumes'];
   try {
     const saved = ipcRenderer.sendSync('astra:prefs-now');
     for (const k of KEYS) if (typeof saved[k] === 'string' && localStorage.getItem(k) === null) localStorage.setItem(k, saved[k]);
@@ -23,6 +23,8 @@ if (location.protocol === 'file:') {
     };
     setInterval(keep, 4000);
     window.addEventListener('pagehide', keep);
+    // Тему сообщаем сразу: по ней приложение красит рамку окна.
+    window.addEventListener('DOMContentLoaded', () => new MutationObserver(keep).observe(document.documentElement, { attributeFilter: ['data-theme'] }));
   } catch { /* не критично */ }
   window.addEventListener('DOMContentLoaded', () => {
     const root = document.documentElement;

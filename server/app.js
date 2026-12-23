@@ -47,6 +47,7 @@ const STATIC = {
   '/icons.js': file('icons.js', 'text/javascript'),
   '/vendor/LICENSES.txt': file('vendor/LICENSES.txt', 'text/plain'),
   '/voice.js': file('voice.js', 'text/javascript'),
+  '/theme.js': file('theme.js', 'text/javascript'),
   '/style.css': file('style.css', 'text/css'),
 };
 
@@ -158,7 +159,7 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
   }
 
   const MESSAGE = `SELECT m.id, m.channel_id AS channelId, m.user_id AS userId, u.name AS author,
-    m.text, m.sticker, m.created_at AS createdAt FROM messages m JOIN users u ON u.id = m.user_id`;
+    m.text, m.sticker, m.reply_to AS replyTo, m.created_at AS createdAt FROM messages m JOIN users u ON u.id = m.user_id`;
 
   const reactionsOf = (messageId) => {
     const byEmoji = new Map();
@@ -167,8 +168,17 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     }
     return [...byEmoji].map(([emoji, userIds]) => ({ emoji, userIds }));
   };
-  const withExtras = (m) => ({
+  // Короткая выдержка из сообщения, на которое ответили.
+  const replyOf = (id) => {
+    const r = q(`SELECT m.id, m.user_id AS userId, u.name AS author, substr(m.text, 1, 200) AS text,
+      (SELECT emoji FROM stickers WHERE id = m.sticker) AS sticker,
+      (SELECT COUNT(*) FROM files WHERE message_id = m.id) AS images
+      FROM messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`).get(id);
+    return r ?? { id, gone: true };
+  };
+  const withExtras = ({ replyTo, ...m }) => ({
     ...m,
+    reply: replyTo ? replyOf(replyTo) : null,
     sticker: m.sticker ? q('SELECT id, kind, emoji, thumb FROM stickers WHERE id = ?').get(m.sticker) ?? null : null,
     images: q('SELECT id, width, height FROM files WHERE message_id = ? ORDER BY rowid').all(m.id),
     reactions: reactionsOf(m.id),
@@ -420,10 +430,14 @@ export function createApp({ dataDir, appName = 'Astra', publicUrl = '', trustPro
     if (!text && !images.length && !sticker) fail(400, 'emptyMessage');
     if (images.length > MAX_IMAGES) fail(400, 'manyImages', { max: MAX_IMAGES });
     if (text.length > MAX_TEXT) fail(400, 'longMessage', { max: MAX_TEXT });
+    const replyTo = body.replyTo == null ? null : Number(body.replyTo);
+    if (replyTo !== null && !(Number.isSafeInteger(replyTo) && q('SELECT 1 FROM messages WHERE id = ? AND channel_id = ?').get(replyTo, arg))) {
+      fail(404, 'messageGone');
+    }
     if (!messageLimit(user.id)) fail(429, 'tooFast');
     const id = transaction(() => {
-      const added = q('INSERT INTO messages (channel_id, user_id, text, created_at, sticker) VALUES (?, ?, ?, ?, ?)')
-        .run(arg, user.id, text, Date.now(), sticker).lastInsertRowid;
+      const added = q('INSERT INTO messages (channel_id, user_id, text, created_at, sticker, reply_to) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(arg, user.id, text, Date.now(), sticker, replyTo).lastInsertRowid;
       for (const image of images) {
         const done = q('UPDATE files SET message_id = ? WHERE id = ? AND user_id = ? AND message_id IS NULL').run(added, image, user.id);
         if (!done.changes) fail(400, 'imageGone');

@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#1c1e23">
   <title>Astra</title>
   <link rel="icon" href="/icon.png">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -93,6 +94,7 @@
         <div id="log" class="log" tabindex="0" role="region" data-t-label="chat.messages"></div>
         <button id="to-bottom" class="to-bottom" data-t="chat.newBelow" hidden></button>
         <div class="composer-box">
+          <div id="reply-bar" class="reply-bar" hidden></div>
           <div id="attachments" class="attachments" hidden></div>
           <form id="composer" class="composer">
             <input id="file" type="file" accept="image/*" multiple hidden>
@@ -154,52 +156,91 @@
   </form>
 </dialog>
 
-<dialog id="settings-dialog">
-  <form method="dialog">
-    <h3 data-t="settings.title"></h3>
-    <div class="profile">
-      <span id="profile-avatar" class="avatar"></span>
-      <div>
-        <label><span data-t="profile.name"></span>
-          <span class="row"><input id="profile-name" maxlength="24" autocomplete="off" spellcheck="false"><button type="button" id="profile-save" class="primary" data-t="common.save"></button></span></label>
-        <p class="muted small" data-t="profile.note"></p>
+<dialog id="settings-dialog" class="settings" data-t-label="settings.title">
+  <nav class="set-nav" data-t-label="settings.title">
+    <button type="button" class="set-me" data-page="account"><span id="set-avatar" class="avatar"></span><span><b id="set-name"></b><small data-t="profile.edit"></small></span></button>
+    <h4 data-t="settings.user"></h4>
+    <button type="button" class="set-link" data-page="account" data-icon="user"><span data-t="settings.account"></span></button>
+    <h4 data-t="settings.app"></h4>
+    <button type="button" class="set-link" data-page="voice" data-icon="mic"><span data-t="settings.voice"></span></button>
+    <div class="set-subs" data-for="voice">
+      <button type="button" data-part="devices" data-t="settings.devices"></button>
+      <button type="button" data-part="noise" data-t="mic.noise"></button>
+      <button type="button" data-part="processing" data-t="settings.processing"></button>
+    </div>
+    <button type="button" class="set-link" data-page="sounds" data-icon="bell"><span data-t="sounds.title"></span></button>
+    <button type="button" class="set-link" data-page="look" data-icon="palette"><span data-t="settings.look"></span></button>
+    <button type="button" class="set-link" data-page="language" data-icon="globe"><span data-t="settings.language"></span></button>
+    <hr>
+    <button type="button" id="logout" class="set-link danger" data-icon="exit"><span data-t="settings.logout"></span></button>
+  </nav>
+  <div class="set-main">
+    <header><h3 id="set-title"></h3><button type="button" class="icon" data-close data-icon="close" data-t-label="common.close"></button></header>
+    <div class="set-scroll" tabindex="-1">
+      <section data-page="account">
+        <h4 data-t="settings.profile"></h4>
+        <div class="set-row">
+          <span data-t="settings.picture"></span>
+          <span class="set-value"><span id="profile-avatar" class="avatar"></span></span>
+          <button type="button" id="avatar-remove" class="quiet" data-t="avatar.remove"></button>
+          <button type="button" id="avatar-change" class="soft" data-t="avatar.change"></button>
+          <input id="avatar-file" type="file" accept="image/*" hidden>
+        </div>
+        <div class="set-row">
+          <label for="profile-name" data-t="profile.name"></label>
+          <span id="name-value" class="set-value"></span>
+          <button type="button" id="name-edit" class="soft" data-t="settings.change"></button>
+          <form id="name-form" hidden><input id="profile-name" maxlength="24" autocomplete="off" spellcheck="false"><button type="button" id="name-cancel" class="quiet" data-t="common.cancel"></button><button type="submit" class="primary" data-t="common.save"></button></form>
+        </div>
         <p id="profile-error" class="error" role="alert"></p>
-        <div class="row"><button type="button" id="avatar-change" class="lamp-button" data-t="avatar.change"></button><button type="button" id="avatar-remove" class="quiet" data-t="avatar.remove"></button></div></div>
-      <input id="avatar-file" type="file" accept="image/*" hidden>
+        <p class="muted small" data-t="profile.note"></p>
+      </section>
+      <section data-page="voice" id="mic-settings">
+        <h4 data-part="devices" data-t="settings.devices"></h4>
+        <div class="pair">
+          <label><span data-t="mic.input"></span><select name="input"></select></label>
+          <label id="output-row"><span data-t="mic.output"></span><select name="output"></select></label>
+        </div>
+        <label><span><span data-t="mic.volume"></span>: <output id="mic-volume"></output></span><input type="range" name="volume" min="0" max="200" step="5"></label>
+        <div class="row"><button type="button" id="mic-test" class="primary"></button><div class="level" aria-hidden="true"><i id="mic-level"></i></div></div>
+        <p id="mic-note" class="muted small" data-t="mic.testNote" hidden></p>
+        <p class="error" role="alert"></p>
+        <hr>
+        <h4 data-part="noise" data-t="mic.noise"></h4>
+        <div class="choices" role="radiogroup" data-t-label="mic.noise">
+          <label class="check"><input type="radio" name="noise" value="smart"><span><b data-t="mic.smart"></b><small data-t="mic.smartText"></small></span></label>
+          <label id="strength-row" class="indent"><span><span data-t="mic.strength"></span>: <output id="mic-strength"></output></span><input type="range" name="strength" min="10" max="100" step="5"><span class="ends"><span data-t="mic.softer"></span><span data-t="mic.cleaner"></span></span></label>
+          <label class="check"><input type="radio" name="noise" value="standard"><span><b data-t="mic.standard"></b><small data-t="mic.standardText"></small></span></label>
+          <label class="check"><input type="radio" name="noise" value="rnnoise"><span><b data-t="mic.rnnoise"></b><small data-t="mic.rnnoiseText"></small></span></label>
+          <label class="check"><input type="radio" name="noise" value="off"><span><b data-t="mic.off"></b><small data-t="mic.offText"></small></span></label>
+        </div>
+        <hr>
+        <h4 data-part="processing" data-t="settings.processing"></h4>
+        <label class="set-row"><span data-t="mic.echo"></span><input type="checkbox" role="switch" name="echo"></label>
+        <label class="set-row"><span data-t="mic.gain"></span><input type="checkbox" role="switch" name="gain"></label>
+      </section>
+      <section data-page="sounds" id="sound-settings">
+        <label><span><span data-t="sounds.volume"></span>: <output id="sounds-volume"></output></span><input type="range" name="volume" min="0" max="100" step="5"></label>
+        <hr>
+        <p class="muted small" data-t="sounds.hint"></p>
+        <div class="sound-group" role="group" data-t-label="sounds.channel"><h5 data-t="sounds.channel"></h5><label class="check"><input type="checkbox" name="join"><span data-t="sounds.join"></span></label><label class="check"><input type="checkbox" name="leave"><span data-t="sounds.leave"></span></label></div>
+        <div class="sound-group" role="group" data-t-label="sounds.mic"><h5 data-t="sounds.mic"></h5><label class="check"><input type="checkbox" name="mute"><span data-t="sounds.mute"></span></label><label class="check"><input type="checkbox" name="unmute"><span data-t="sounds.unmute"></span></label></div>
+        <div class="sound-group" role="group" data-t-label="sounds.all"><h5 data-t="sounds.all"></h5><label class="check"><input type="checkbox" name="deafen"><span data-t="sounds.deafen"></span></label><label class="check"><input type="checkbox" name="undeafen"><span data-t="sounds.undeafen"></span></label></div>
+        <div class="sound-group" role="group" data-t-label="sounds.share"><h5 data-t="sounds.share"></h5><label class="check"><input type="checkbox" name="shareStart"><span data-t="sounds.shareStart"></span></label><label class="check"><input type="checkbox" name="shareStop"><span data-t="sounds.shareStop"></span></label></div>
+        <div class="sound-group" role="group" data-t-label="sounds.watch"><h5 data-t="sounds.watch"></h5><label class="check"><input type="checkbox" name="watchOpen"><span data-t="sounds.watchOpen"></span></label><label class="check"><input type="checkbox" name="watchClose"><span data-t="sounds.watchClose"></span></label></div>
+      </section>
+      <section data-page="look">
+        <h4 data-t="settings.theme"></h4>
+        <div id="themes" class="themes" role="radiogroup" data-t-label="settings.theme">
+          <label><input type="radio" name="theme" value="light"><span class="swatch" data-theme="light" aria-hidden="true"><i></i><b><u></u><u></u><u></u></b></span><span data-t="settings.light"></span></label><label><input type="radio" name="theme" value="ash"><span class="swatch" data-theme="ash" aria-hidden="true"><i></i><b><u></u><u></u><u></u></b></span><span data-t="settings.ash"></span></label><label><input type="radio" name="theme" value="dark"><span class="swatch" data-theme="dark" aria-hidden="true"><i></i><b><u></u><u></u><u></u></b></span><span data-t="settings.dark"></span></label><label><input type="radio" name="theme" value="onyx"><span class="swatch" data-theme="onyx" aria-hidden="true"><i></i><b><u></u><u></u><u></u></b></span><span data-t="settings.onyx"></span></label>
+        </div>
+      </section>
+      <section data-page="language">
+        <h4 data-t="settings.languageAsk"></h4>
+        <div id="languages" class="choices" role="radiogroup" data-t-label="settings.language"></div>
+      </section>
     </div>
-    <label><span data-t="settings.language"></span>
-      <select class="language"></select>
-    </label>
-    <fieldset id="sound-settings">
-      <legend data-t="sounds.title"></legend>
-      <label class="check"><input type="checkbox" name="on"><span><b data-t="sounds.on"></b><small data-t="sounds.text"></small></span></label>
-      <label id="sounds-row" class="indent"><span><span data-t="sounds.volume"></span>: <output id="sounds-volume"></output></span><input type="range" name="volume" min="0" max="100" step="5"></label>
-    </fieldset>
-    <fieldset id="mic-settings">
-      <legend data-t="mic.title"></legend>
-      <label><span data-t="mic.input"></span><select name="input"></select></label>
-      <label id="output-row"><span data-t="mic.output"></span><select name="output"></select></label>
-      <div class="choices" role="radiogroup" data-t-label="mic.noise">
-        <span class="caption" data-t="mic.noise"></span>
-        <label class="check"><input type="radio" name="noise" value="smart"><span><b data-t="mic.smart"></b><small data-t="mic.smartText"></small></span></label>
-        <label id="strength-row" class="indent"><span><span data-t="mic.strength"></span>: <output id="mic-strength"></output></span><input type="range" name="strength" min="10" max="100" step="5"><span class="ends"><span data-t="mic.softer"></span><span data-t="mic.cleaner"></span></span></label>
-        <label class="check"><input type="radio" name="noise" value="standard"><span><b data-t="mic.standard"></b><small data-t="mic.standardText"></small></span></label>
-        <label class="check"><input type="radio" name="noise" value="rnnoise"><span><b data-t="mic.rnnoise"></b><small data-t="mic.rnnoiseText"></small></span></label>
-        <label class="check"><input type="radio" name="noise" value="off"><span><b data-t="mic.off"></b><small data-t="mic.offText"></small></span></label>
-      </div>
-      <label class="check"><input type="checkbox" name="echo"><span data-t="mic.echo"></span></label>
-      <label class="check"><input type="checkbox" name="gain"><span data-t="mic.gain"></span></label>
-      <label><span><span data-t="mic.volume"></span>: <output id="mic-volume"></output></span><input type="range" name="volume" min="0" max="200" step="5"></label>
-      <div class="row"><button type="button" id="mic-test" class="lamp-button"></button><div class="level" aria-hidden="true"><i id="mic-level"></i></div></div>
-      <p id="mic-note" class="muted small" data-t="mic.testNote" hidden></p>
-      <p class="error" role="alert"></p>
-    </fieldset>
-    <div class="row">
-      <button type="button" id="logout" class="danger" data-t="settings.logout"></button>
-      <span class="grow"></span>
-      <button type="submit" class="quiet" data-t="common.close"></button>
-    </div>
-  </form>
+  </div>
 </dialog>
 
 <dialog id="screen-dialog">
@@ -229,8 +270,14 @@
 </dialog>
 
 <dialog id="image-dialog">
-  <form method="dialog"><img id="image-full" alt=""><button class="quiet" data-t="common.close"></button></form>
+  <img id="image-full" alt="">
+  <button type="button" class="icon" data-close data-icon="close" data-t-label="common.close"></button>
 </dialog>
+
+<div id="person" class="person-card" popover="auto">
+  <div class="person-head"></div>
+  <label><span><span data-t="voice.volume"></span>: <output></output></span><input type="range" min="0" max="200" step="5"></label>
+</div>
 
 <div id="emoji" class="emoji" popover="auto">
   <div class="picker-tabs" role="tablist">

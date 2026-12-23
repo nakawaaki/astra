@@ -14,7 +14,7 @@ export const SCREEN = {
   1080: { width: 1920, height: 1080, 30: 5_000_000, 60: 8_000_000 },
 };
 
-export function createVoice({ send, sendPacket, congested, getIceServers, onChange, onTalking, onScreen, onNotice }) {
+export function createVoice({ send, sendPacket, congested, getIceServers, onChange, onTalking, onScreen, onNotice, volumeOf }) {
   const state = {
     channelId: null,      // куда вошли или входим
     joined: false,        // сервер подтвердил вход
@@ -32,9 +32,32 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
 
   const person = (peerId) => state.participants.find((p) => p.peerId === peerId);
 
+  // Громкость друга от 0 до 2. Обычный проигрыватель громче единицы не умеет, поэтому усиливаем отдельно.
+  function applySound(p) {
+    const wanted = volumeOf(person(p.id)?.userId);
+    const volume = wanted < 1 ? wanted ** 2 : wanted; // тихую часть ползунка слышно ровнее
+    const stream = p.audio.srcObject;
+    const quiet = state.deafened || p.viaRelay;
+    p.relay?.setVolume(state.deafened ? 0 : volume);
+    p.audio.volume = Math.min(1, volume);
+    if (p.boost && (volume <= 1 || p.boost.stream !== stream)) dropBoost(p);
+    if (volume > 1 && stream && !p.boost) {
+      const c = audioContext(), source = c.createMediaStreamSource(stream), gain = c.createGain();
+      source.connect(gain).connect(c.destination);
+      p.boost = { stream, source, gain };
+    }
+    if (p.boost) p.boost.gain.gain.value = quiet ? 0 : volume;
+    p.audio.muted = quiet || !!p.boost;
+  }
+  function dropBoost(p) {
+    p.boost?.source.disconnect();
+    p.boost?.gain.disconnect();
+    p.boost = null;
+  }
+
   const applyMute = () => {
     mic?.setMuted(state.muted || state.deafened);
-    for (const p of peers.values()) { p.audio.muted = state.deafened || p.viaRelay; p.relay?.setMuted(state.deafened); }
+    for (const p of peers.values()) { applySound(p); }
   };
   const tellState = () => send({
     type: 'voice-state', muted: state.muted || state.deafened, deafened: state.deafened, sharing: state.sharing,
@@ -101,6 +124,7 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
     p.pc.onicecandidate = p.pc.ontrack = p.pc.onconnectionstatechange = null;
     p.pc.close();
     p.meter?.close();
+    dropBoost(p);
     p.relay?.close();
     p.audio.srcObject = null;
   }
@@ -113,12 +137,12 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
     const pc = new RTCPeerConnection({ iceServers });
     const peer = {
       id, pc, caller, audio: new Audio(), meter: null, queue: Promise.resolve(), candidates: [],
-      tries: 0, retryTimer: null, relayTimer: null, relay: null, viaRelay: false, video: null,
+      tries: 0, retryTimer: null, relayTimer: null, relay: null, viaRelay: false, video: null, boost: null,
     };
     peers.set(id, peer);
     state.links.set(id, 'connecting');
     peer.audio.autoplay = true;
-    peer.audio.muted = state.deafened;
+    applySound(peer);
     applyOutput(peer.audio);
     for (const track of mic.stream.getAudioTracks()) pc.addTrack(track, mic.stream);
     // Место под экран готовим сразу. Потом картинка идёт по уже налаженному соединению, и показ начинается мгновенно.
@@ -130,6 +154,7 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
       const stream = e.streams[0] ?? new MediaStream([e.track]);
       if (peer.audio.srcObject === stream) return;
       peer.audio.srcObject = stream;
+      applySound(peer);
       peer.audio.play().catch(() => onNotice(t('voice.playBlocked')));
       peer.meter?.close();
       peer.meter = meter(stream);
@@ -232,14 +257,14 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
     if (watch?.peerId === peer.id && !watch.relay) { show({ status: 'connecting' }); watchRelay(); }
     if (!canRelay || !person(peer.id)?.relay) { state.links.set(peer.id, 'failed'); onChange(); return; }
     peer.viaRelay = true;
-    peer.audio.muted = true;
+    applySound(peer);
     state.links.set(peer.id, 'relay');
     onChange();
     try {
       const receiver = await relayReceiver();
       if (!peer.viaRelay || !peers.has(peer.id)) { receiver.close(); return; }
       peer.relay = receiver;
-      receiver.setMuted(state.deafened);
+      applySound(peer);
       send({ type: 'relay', from: peer.id, on: true });
     } catch (e) {
       console.warn('Relay:', e);
@@ -252,9 +277,9 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
   function stopRelay(peer) {
     if (!peer.viaRelay) return;
     peer.viaRelay = false;
-    peer.audio.muted = state.deafened;
     peer.relay?.close();
     peer.relay = null;
+    applySound(peer);
     send({ type: 'relay', from: peer.id, on: false });
   }
 
@@ -431,6 +456,7 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
     state.participants = list;
     const alive = new Set(list.map((p) => p.peerId));
     for (const id of [...peers.keys()]) if (!alive.has(id)) closePeer(id);
+    for (const p of peers.values()) applySound(p);
     for (const id of [...share?.viewers ?? []]) if (!alive.has(id)) share.viewers.delete(id);
     if (watch && !person(watch.peerId)?.sharing) unwatch(false);
     onChange();
@@ -464,6 +490,7 @@ export function createVoice({ send, sendPacket, congested, getIceServers, onChan
   return {
     state, join, leave, handle, onPacket, screenLive, setParticipants, toggleMute, toggleDeafen,
     startShare, stopShare, watchScreen, unwatch,
+    volumeChanged() { for (const p of peers.values()) applySound(p); },
     get mic() { return mic; },
     get myPeerId() { return myPeerId; },
     outputChanged() { applyOutput(audioContext(), ...[...peers.values()].map((p) => p.audio)); },

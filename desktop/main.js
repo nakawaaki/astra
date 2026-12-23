@@ -1,5 +1,5 @@
 import {
-  app, BrowserWindow, desktopCapturer, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, net, powerSaveBlocker, session, shell,
+  app, BrowserWindow, desktopCapturer, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, net, powerSaveBlocker, session, shell,
 } from 'electron';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -35,6 +35,13 @@ function save(change) {
 }
 const lang = () => (TEXTS[config.lang] ? config.lang : 'en');
 const t = (key) => TEXTS[lang()][key];
+const THEMES = { light: '#ffffff', ash: '#2e3138', dark: '#1c1d22', onyx: '#000000' }; // фон окна, пока страница грузится
+const theme = () => (Object.hasOwn(THEMES, config.prefs?.theme ?? '') ? config.prefs.theme : 'ash');
+function applyTheme() {
+  nativeTheme.themeSource = theme() === 'light' ? 'light' : 'dark'; // рамка и меню окна
+  for (const w of [win, panel]) if (w && !w.isDestroyed()) w.setBackgroundColor(THEMES[theme()]);
+  notifyPages();
+}
 
 // ---------- сервер на этом компьютере ----------
 
@@ -140,7 +147,7 @@ const isHome = (url) => url.split(/[?#]/)[0] === HOME;
 
 function makeWindow(options) {
   const w = new BrowserWindow({
-    icon: ICON, backgroundColor: '#2e3138', show: false, ...options,
+    icon: ICON, backgroundColor: THEMES[theme()], show: false, ...options,
     webPreferences: {
       preload: here('preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false,
       spellcheck: true, backgroundThrottling: false,
@@ -448,7 +455,7 @@ const trusted = (e) => e.senderFrame && e.senderFrame === e.sender.mainFrame && 
 ipcMain.handle('astra:get', (e) => {
   if (!trusted(e)) throw new Error('denied');
   return {
-    text: TEXTS[lang()], lang: lang(), error: homeError, access,
+    text: TEXTS[lang()], lang: lang(), theme: theme(), error: homeError, access,
     share: config.share, permanentUrl: config.permanentUrl, serverUrl: config.serverUrl,
     address: access === 'on' ? (config.permanentUrl || tunnel?.url || '') : '',
     port: host?.port ?? 3000, hasData: existsSync(join(dataDir, 'chat.db')), waiting, canResume: !!config.beacon && config.mode !== 'join',
@@ -460,12 +467,14 @@ ipcMain.handle('astra:run', (e, action, arg) => {
 });
 ipcMain.on('astra:lang-now', (e) => { e.returnValue = lang(); });
 // Настройки чата браузер хранит отдельно для каждого адреса. Держим копию, чтобы они пережили переезд сервера.
-const PREFS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice'];
+const PREFS = ['mic', 'sounds', 'screen', 'emoji', 'picker', 'no-members', 'fold-text', 'fold-voice', 'theme', 'volumes'];
 const isChat = (e) => { try { return !!chatOrigin && new URL(e.senderFrame.url).origin === chatOrigin; } catch { return false; } };
 ipcMain.on('astra:prefs-now', (e) => { e.returnValue = isChat(e) ? config.prefs : {}; });
 ipcMain.on('astra:prefs', (e, prefs) => {
   if (!isChat(e) || !prefs || typeof prefs !== 'object') return;
+  const before = theme();
   save({ prefs: Object.fromEntries(PREFS.filter((k) => typeof prefs[k] === 'string' && prefs[k].length < 4000).map((k) => [k, prefs[k]])) });
+  if (theme() !== before) applyTheme();
 });
 ipcMain.on('astra:lang', (_, code) => { if (TEXTS[code] && code !== config.lang) actions.setLang(code); });
 
@@ -492,6 +501,7 @@ app.whenReady().then(async () => {
     const codes = app.getPreferredSystemLanguages().map((x) => x.slice(0, 2).toLowerCase());
     save({ lang: codes.find((c) => TEXTS[c]) ?? 'en' });
   }
+  applyTheme();
   // Микрофон получает только открытый сейчас сервер, всё остальное запрещено.
   const allowed = (permission, origin, details) => {
     let same = false;

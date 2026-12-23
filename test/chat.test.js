@@ -216,6 +216,23 @@ test('экран через сервер: только зрителю и тол�
   a.close(); b.close();
 });
 
+test('ответ на сообщение: выдержка, чужой канал, удаление исходного', async () => {
+  const text = (await owner('GET', '/state')).channels.filter((c) => c.kind === 'text');
+  const other = (await owner('POST', '/channels', { name: 'ответы' })).channel;
+  const send = (who, channel, body) => who('POST', `/channels/${channel}/messages`, body);
+  const first = (await send(owner, text[0].id, { text: 'я'.repeat(300) })).message;
+  assert.equal(first.reply, null);
+  const answer = (await send(friend, text[0].id, { text: 'да', replyTo: first.id })).message;
+  assert.deepEqual([answer.reply.id, answer.reply.author, answer.reply.text.length], [first.id, first.author, 200]);
+  assert.equal((await send(friend, other.id, { text: 'да', replyTo: first.id })).error, 'messageGone');
+  assert.equal((await send(friend, text[0].id, { text: 'да', replyTo: 'x' })).error, 'messageGone');
+  await owner('DELETE', `/messages/${first.id}`);
+  const { messages } = await friend('GET', `/channels/${text[0].id}/messages`);
+  assert.deepEqual(messages.find((m) => m.id === answer.id).reply, { id: first.id, gone: true });
+  await friend('DELETE', `/messages/${answer.id}`);
+  await owner('DELETE', `/channels/${other.id}`);
+});
+
 test('картинка профиля: видна своим, старая удаляется', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   const upload = async () => (await fetch(`${base}/api/avatar`, { method: 'POST', headers: { cookie: owner.cookie(), origin: base }, body: png })).json();

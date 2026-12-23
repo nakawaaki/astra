@@ -2,7 +2,7 @@ import { createVoice } from './voice.js';
 import { changeSettings, devices, micSettings, openMic } from './audio.js';
 import { EMOJI, QUICK, onlyEmoji } from './emoji.js';
 import { button, fillIcons, icon } from './icons.js';
-import { changeSounds, play, soundFor, soundSettings } from './sounds.js';
+import { SOUND_NAMES, changeSounds, play, soundFor, soundSettings } from './sounds.js';
 import { createStickerPanel, stickerView } from './stickers.js';
 import { LANGS, getLang, setLang, t, translatePage } from './i18n.js';
 
@@ -28,13 +28,14 @@ async function api(method, path, body, raw = false) {
     throw new Error(t('err.network'));
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(t(`err.${data.error ?? 'server'}`, data.params)), { status: res.status });
+  if (!res.ok) throw Object.assign(new Error(t(`err.${data.error ?? 'server'}`, data.params)), { status: res.status, code: data.error });
   return data;
 }
 
 let toastTimer;
-function toast(message) {
+function toast(message, good = false) {
   const box = $('#toast');
+  box.classList.toggle('good', good === true);
   box.textContent = message;
   box.hidden = false;
   clearTimeout(toastTimer);
@@ -44,13 +45,26 @@ const attempt = (fn) => async (...args) => {
   try { return await fn(...args); } catch (e) { toast(e.message); }
 };
 
-// Картинка участника, а если её нет — первая буква имени. status добавляет точку «в сети».
-function avatar(name, id, status = false) {
+// Картинка участника, а если её нет — первая буква имени. status добавляет точку «в сети»,
+// view — нажатие открывает картинку крупно.
+function avatar(name, id, { status = false, view = false } = {}) {
   const picture = members.find((m) => m.id === id)?.avatar;
-  const node = el('span', { className: `avatar h${id % 7}`, ariaHidden: 'true' },
-    picture ? el('img', { src: `/api/avatars/${picture}`, alt: '', draggable: false }) : [...name][0].toUpperCase());
+  const src = `/api/avatars/${picture}`;
+  const face = picture ? el('img', { src, alt: '', draggable: false }) : [...name][0].toUpperCase();
+  const node = view && picture
+    ? el('button', { type: 'button', className: 'avatar', title: t('avatar.view', { name }), ariaLabel: t('avatar.view', { name }), onclick: () => openImage(src, true) }, face)
+    : el('span', { className: `avatar h${id % 7}`, ariaHidden: 'true' }, face);
   if (status) node.append(el('i', { className: online.has(id) ? 'dot on' : 'dot' }));
   return node;
+}
+
+// Окно с картинкой. face — это картинка профиля, она показывается одного размера.
+function openImage(src, face = false) {
+  const img = $('#image-full');
+  img.removeAttribute('src'); // прежняя картинка не должна мелькнуть
+  img.src = src;
+  img.classList.toggle('face', face);
+  $('#image-dialog').showModal();
 }
 
 function confirmAction(title, text, button) {
@@ -123,6 +137,7 @@ let current = null;      // id открытого канала
 let messages = [];       // сообщения открытого канала по возрастанию id
 let hasMore = false, loadingOlder = false, loadToken = 0;
 const drafts = new Map();
+const replies = new Map(); // канал -> сообщение, на которое пишем ответ
 
 const log = $('#log'), input = $('#text');
 const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -215,9 +230,11 @@ function handle(event) {
       if (event.channelId === current) {
         const top = log.scrollTop;
         messages = messages.filter((m) => m.id !== event.id);
+        for (const m of messages) if (m.reply?.id === event.id) m.reply = { id: event.id, gone: true };
         renderLog();
         log.scrollTop = top;
       }
+      if (replies.get(event.channelId)?.id === event.id) setReply(null, event.channelId);
       break;
     case 'reactions': {
       const m = messages.find((x) => x.id === event.id);
@@ -272,7 +289,11 @@ function handle(event) {
     }
     case 'renamed': {
       for (const x of [members.find((m) => m.id === event.userId), me.id === event.userId ? me : null]) if (x) x.name = event.name;
-      for (const m of messages) if (m.userId === event.userId) m.author = event.name;
+      for (const m of [...messages, ...replies.values()]) {
+        if (m.userId === event.userId) m.author = event.name;
+        if (m.reply?.userId === event.userId) m.reply.author = event.name;
+      }
+      renderReply();
       const top = log.scrollTop, stick = atBottom();
       renderMe();
       renderMembers();
@@ -307,6 +328,7 @@ async function openChannel(id, refresh = false) {
     hasMore = false;
     input.value = drafts.get(id) ?? '';
     fitInput();
+    renderReply();
     log.replaceChildren();
     $('#to-bottom').hidden = true;
     try { localStorage.setItem('channel', id); } catch { /* не критично */ }
@@ -379,11 +401,12 @@ function linkify(text) {
 
 function messageRow(m, prev) {
   const newDay = !prev || dayFmt.format(prev.createdAt) !== dayFmt.format(m.createdAt);
-  const first = newDay || prev.userId !== m.userId || m.createdAt - prev.createdAt > 5 * 60_000;
+  const first = newDay || !!m.reply || prev.userId !== m.userId || m.createdAt - prev.createdAt > 5 * 60_000;
   const time = el('time', { dateTime: new Date(m.createdAt).toISOString(), textContent: timeFmt.format(m.createdAt) });
   const row = el('div', { className: `msg${first ? ' first' : ''}` });
+  if (m.reply) row.append(quote(m.reply));
   if (first) {
-    row.append(avatar(m.author, m.userId),
+    row.append(Object.assign(avatar(m.author, m.userId, { view: true }), { tabIndex: -1 }),
       el('div', { className: 'meta' }, el('span', { className: 'author', textContent: m.author }), time));
   } else {
     time.className = 'side-time';
@@ -400,7 +423,8 @@ function messageRow(m, prev) {
       className: 'fast', textContent: emoji, title: t('chat.react'), ariaLabel: `${t('chat.react')}: ${emoji}`,
       onclick: () => react(m, emoji, !m.reactions.find((r) => r.emoji === emoji)?.userIds.includes(me.id)),
     })),
-    button('smile', t('chat.react'), { onclick: (e) => openEmoji(e.currentTarget, (emoji) => react(m, emoji, true), true) }));
+    button('smile', t('chat.react'), { onclick: (e) => openEmoji(e.currentTarget, (emoji) => react(m, emoji, true), true) }),
+    button('reply', t('chat.reply'), { onclick: () => { setReply(m); input.focus(); } }));
   row.append(acts);
   if (m.userId === me.id || me.isOwner) {
     acts.append(button('trash', t('common.delete'), {
@@ -415,10 +439,50 @@ function messageRow(m, prev) {
   return newDay ? [el('div', { className: 'day', textContent: dayLabel(m.createdAt) }), row] : [row];
 }
 
+// ---------- ответы ----------
+
+const replyText = (r) => (r.text ? r.text.replace(/\s+/g, ' ').slice(0, 200)
+  : r.sticker ? `${t('stickers.one')} ${r.sticker.emoji ?? r.sticker}` : t('chat.image'));
+
+function quote(r) {
+  if (r.gone) return el('div', { className: 'quote' }, el('i', { textContent: t('chat.replyGone') }));
+  return el('div', { className: 'quote' }, el('button', { type: 'button', title: t('chat.replyJump'), onclick: () => attempt(jumpTo)(r.id) },
+    el('b', { textContent: r.author }), el('span', { textContent: replyText(r) })));
+}
+
+function setReply(m, channel = current) {
+  if (m) replies.set(channel, m); else replies.delete(channel);
+  renderReply();
+}
+function renderReply() {
+  const m = replies.get(current), bar = $('#reply-bar');
+  const stick = atBottom();
+  bar.hidden = !m;
+  bar.replaceChildren(...(m ? [el('b', { textContent: t('chat.replyTo', { name: m.author }) }), el('span', { textContent: replyText(m) }),
+    button('close', t('chat.replyCancel'), { type: 'button', onclick: () => { setReply(null); input.focus(); } })] : []));
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+// Исходное сообщение может быть далеко: догружаем переписку, пока оно не найдётся.
+async function jumpTo(id) {
+  const channel = current;
+  while (channel === current && hasMore && messages[0]?.id > id) {
+    const oldest = messages[0].id;
+    await loadOlder();
+    if (messages[0]?.id === oldest) await new Promise((done) => setTimeout(done, 100)); // уже грузится прокруткой
+  }
+  const row = channel === current && log.querySelector(`[data-id="${id}"]`);
+  if (!row) return;
+  row.scrollIntoView({ block: 'center' });
+  row.classList.remove('found');
+  void row.offsetWidth; // перезапускаем подсветку
+  row.classList.add('found');
+}
+
 function imageThumb({ id, width, height }) {
   const scale = Math.min(1, 400 / width, 300 / height); // место известно заранее, лента не прыгает
   const src = `/api/files/${id}`;
-  return el('button', { className: 'image', title: t('chat.openImage'), onclick: () => { $('#image-full').src = src; $('#image-dialog').showModal(); } },
+  return el('button', { className: 'image', title: t('chat.openImage'), onclick: () => openImage(src) },
     el('img', { src, width: Math.max(24, Math.round(width * scale)), height: Math.max(24, Math.round(height * scale)), alt: t('chat.image'), loading: 'lazy' }));
 }
 
@@ -492,6 +556,7 @@ input.addEventListener('keydown', (e) => {
     e.preventDefault();
     $('#composer').requestSubmit();
   }
+  if (e.key === 'Escape' && replies.has(current)) setReply(null);
 });
 
 $('#composer').addEventListener('submit', async (e) => {
@@ -499,7 +564,8 @@ $('#composer').addEventListener('submit', async (e) => {
   const text = input.value.trim();
   const channel = current;
   if (sendingImages || (!text && !attachments.length)) return;
-  const files = attachments;
+  const files = attachments, reply = replies.get(channel);
+  setReply(null);
   input.value = '';
   fitInput();
   input.focus();
@@ -511,13 +577,14 @@ $('#composer').addEventListener('submit', async (e) => {
         f.id ??= (await api('POST', `/uploads?width=${f.width}&height=${f.height}`, f.blob, true)).id;
       }
     }
-    const { message } = await api('POST', `/channels/${channel}/messages`, { text, images: files.map((f) => f.id) });
+    const { message } = await api('POST', `/channels/${channel}/messages`, { text, images: files.map((f) => f.id), replyTo: reply?.id });
     if (files.length) clearAttachments();
     if (channel === current) { addMessage(message); log.scrollTop = log.scrollHeight; }
   } catch (err) {
     // Текст не теряем: возвращаем в поле или в черновик канала.
     if (channel === current) { input.value = [text, input.value].filter(Boolean).join('\n'); fitInput(); }
     else drafts.set(channel, text);
+    if (reply && err.code !== 'messageGone' && !replies.has(channel)) setReply(reply, channel);
     toast(err.message);
   } finally {
     if (sendingImages) { sendingImages = false; renderAttachments(); }
@@ -598,7 +665,7 @@ room.addEventListener('drop', (e) => {
   e.preventDefault();
   addImages(imagesIn(e.dataTransfer));
 });
-$('#image-dialog').onclick = (e) => { if (e.target.id !== 'image-full') $('#image-dialog').close(); };
+$('#image-dialog').onclick = (e) => { if (e.target.id === 'image-dialog') e.target.close(); };
 
 // ---------- эмодзи ----------
 
@@ -621,7 +688,8 @@ const stickers = createStickerPanel({
   root: $('#sticker-view'), api, toast, confirm: confirmAction, getMe: () => me,
   onSend: attempt(async (s) => {
     picker.hidePopover();
-    const { message } = await api('POST', `/channels/${current}/messages`, { text: '', sticker: s.id });
+    const { message } = await api('POST', `/channels/${current}/messages`, { text: '', sticker: s.id, replyTo: replies.get(current)?.id });
+    setReply(null, message.channelId);
     if (message.channelId === current) { addMessage(message); log.scrollTop = log.scrollHeight; }
   }),
 });
@@ -673,6 +741,7 @@ const voice = createVoice({
   onChange: () => { renderVoice(); playChange(); },
   onTalking: () => paintTalking(),
   onNotice: toast,
+  volumeOf: (userId) => friendVolume(userId) / 100,
 });
 
 let voiceKey = '';
@@ -687,8 +756,7 @@ function renderVoice() {
       className: `open${v.channelId === c.id ? ' active' : ''}`,
       onclick: () => { closePanels(); if (v.channelId !== c.id) voice.join(c.id); },
       title: t(v.channelId === c.id ? 'voice.here' : 'voice.join'),
-    }, icon('speaker'), el('span', { className: 'name', textContent: c.name }),
-    v.channelId === c.id ? el('time', { id: 'call-time' }) : null);
+    }, icon('speaker'), el('span', { className: 'name', textContent: c.name }));
     return el('li', { oncontextmenu: menuFor(c, 'voice') }, open, manageButton(c, 'voice'),
       people.length ? el('ul', { className: 'speakers' }, ...people.map((p) => {
         const name = members.find((m) => m.id === p.userId)?.name ?? '?';
@@ -696,7 +764,9 @@ function renderVoice() {
         const note = link === 'failed' ? 'voice.noteFailed' : link === 'connecting' ? 'voice.noteConnecting'
           : link === 'relay' ? 'voice.noteRelay' : '';
         const quiet = p.deafened ? 'voice.noteDeafened' : p.muted ? 'voice.noteMuted' : '';
-        const row = el('li', { className: 'person' }, avatar(name, p.userId), el('span', { className: 'who', textContent: name }),
+        const face = [avatar(name, p.userId), el('span', { className: 'who', textContent: name })];
+        const row = el('li', { className: 'person' }, p.userId === me.id ? el('span', { className: 'person-open' }, ...face)
+          : el('button', { type: 'button', className: 'person-open', title: t('voice.setVolume', { name }), onclick: (e) => openPerson(p.userId, e.currentTarget) }, ...face),
           note && !(p.sharing && note !== 'voice.noteFailed') ? el('small', { textContent: t(note), className: link === 'failed' ? 'bad' : '', title: link === 'relay' ? t('voice.relayText') : '' }) : null,
           quiet ? el('span', { className: 'state', title: t(quiet), role: 'img', ariaLabel: t(quiet) }, icon(p.deafened ? 'sound' : 'mic', 'slash')) : null,
           p.sharing ? el('button', {
@@ -716,8 +786,6 @@ function renderVoice() {
   $('#voice-status').textContent = t(v.joined ? 'voice.on' : 'voice.connecting');
   $('#voice-status').classList.toggle('wait', !v.joined);
   $('#voice-place').textContent = `${here?.name ?? ''} / ${appName}`;
-  if (v.joined) callStart ??= Date.now(); else if (!v.channelId) callStart = null;
-  paintTime();
 
   const micOff = v.muted || v.deafened;
   const share = { label: t(v.sharing ? 'screen.stop' : 'screen.share'), off: !v.joined };
@@ -753,20 +821,38 @@ function playChange() {
   if (name) play(name);
 }
 
-let callStart = null;
-function paintTime() {
-  const node = $('#call-time');
-  if (!node) return;
-  const s = callStart ? Math.floor((Date.now() - callStart) / 1000) : 0;
-  const two = (n) => String(n).padStart(2, '0');
-  node.textContent = callStart ? `${s >= 3600 ? `${Math.floor(s / 3600)}:` : ''}${two(Math.floor(s / 60) % 60)}:${two(s % 60)}` : '';
+// Громкость каждого друга помним на этом компьютере, другие о ней не знают.
+const volumes = (() => {
+  try { const v = JSON.parse(localStorage.getItem('volumes') ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+})();
+const friendVolume = (id) => (Number.isFinite(volumes[id]) ? Math.min(200, Math.max(0, volumes[id])) : 100);
+const personCard = $('#person');
+function openPerson(id, anchor) {
+  const name = members.find((m) => m.id === id)?.name ?? '?';
+  const slider = $('input', personCard), paint = () => { $('output', personCard).textContent = `${slider.value}%`; };
+  $('.person-head', personCard).replaceChildren(avatar(name, id, { view: true }), el('b', { textContent: name }));
+  slider.value = friendVolume(id);
+  paint();
+  slider.oninput = () => {
+    if (Number(slider.value) === 100) delete volumes[id]; else volumes[id] = Number(slider.value);
+    try { localStorage.setItem('volumes', JSON.stringify(volumes)); } catch { /* не запомнится */ }
+    paint();
+    voice.volumeChanged();
+  };
+  personCard.showPopover();
+  const a = anchor.closest('li').getBoundingClientRect(), p = personCard.getBoundingClientRect();
+  const right = a.right + 10 + p.width <= innerWidth - 8;
+  personCard.style.left = `${right ? a.right + 10 : Math.max(8, innerWidth - p.width - 8)}px`;
+  const top = right ? a.top - 8 : a.bottom + 6;
+  personCard.style.top = `${Math.max(8, Math.min(top, innerHeight - p.height - 8))}px`;
 }
-setInterval(paintTime, 1000);
 
 function renderMe() {
   $('#me-name').textContent = me.name;
-  $('#me-avatar').replaceWith(Object.assign(avatar(me.name, me.id, true), { id: 'me-avatar' }));
-  $('#profile-avatar').replaceWith(Object.assign(avatar(me.name, me.id), { id: 'profile-avatar' }));
+  $('#set-name').textContent = $('#name-value').textContent = me.name;
+  $('#me-avatar').replaceWith(Object.assign(avatar(me.name, me.id, { status: true }), { id: 'me-avatar' }));
+  $('#set-avatar').replaceWith(Object.assign(avatar(me.name, me.id), { id: 'set-avatar' }));
+  $('#profile-avatar').replaceWith(Object.assign(avatar(me.name, me.id, { view: true }), { id: 'profile-avatar' }));
   $('#avatar-remove').hidden = !me.avatar;
   $('#me-status').textContent = t(voice.state.joined ? 'members.inVoice' : online.has(me.id) ? 'members.isOnline' : 'members.isOffline');
 }
@@ -831,7 +917,7 @@ screenForm.onsubmit = attempt(async (e) => {
 function renderMembers() {
   const talking = new Set(voice.state.participants.map((p) => p.userId));
   const row = (m) => el('li', { className: online.has(m.id) ? '' : 'away' },
-    avatar(m.name, m.id, true),
+    avatar(m.name, m.id, { status: true, view: true }),
     el('div', { className: 'name' },
       el('span', {}, m.name, m.isOwner ? el('i', { className: 'crown', title: t('members.owner'), role: 'img', ariaLabel: t('members.owner') }, icon('crown')) : ''),
       talking.has(m.id) ? el('small', {}, icon('speaker'), t('members.inVoice')) : null),
@@ -851,16 +937,23 @@ function renderMembers() {
 
 // ---------- профиль ----------
 
-$('#profile-save').onclick = async () => {
-  const error = $('#profile-error');
-  error.textContent = '';
+function editName(on) {
+  $('#name-form').hidden = !on;
+  $('#name-value').hidden = $('#name-edit').hidden = on;
+  $('#profile-error').textContent = '';
+  $('#profile-name').value = me.name;
+  if (on) $('#profile-name').select();
+}
+$('#name-edit').onclick = () => editName(true);
+$('#name-cancel').onclick = () => { editName(false); $('#name-edit').focus(); };
+$('#name-form').onsubmit = async (e) => {
+  e.preventDefault();
   try {
-    const { name } = await api('POST', '/profile', { name: $('#profile-name').value });
-    $('#profile-name').value = name;
-    toast(t('profile.saved'));
-  } catch (e) { error.textContent = e.message; }
+    await api('POST', '/profile', { name: $('#profile-name').value });
+    editName(false);
+    toast(t('profile.saved'), true);
+  } catch (err) { $('#profile-error').textContent = err.message; }
 };
-$('#profile-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#profile-save').click(); } };
 
 $('#avatar-change').onclick = () => $('#avatar-file').click();
 $('#avatar-remove').onclick = attempt(() => api('DELETE', '/avatar'));
@@ -871,11 +964,11 @@ $('#avatar-file').onchange = attempt(async (e) => {
   let bitmap;
   try { bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error(t('err.badImage')); }
   // Вырезаем квадрат из середины и уменьшаем.
-  const side = Math.min(bitmap.width, bitmap.height), size = Math.min(256, side);
+  const side = Math.min(bitmap.width, bitmap.height), size = Math.min(512, side); // хватает, чтобы открыть крупно
   const canvas = el('canvas', { width: size, height: size });
   canvas.getContext('2d').drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
   bitmap.close();
-  const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+  const blob = await new Promise((done) => canvas.toBlob(done, 'image/webp', 0.9));
   await api('POST', '/avatar', blob, true);
 });
 
@@ -994,25 +1087,56 @@ $('form', inviteDialog).onsubmit = async (e) => {
 const settingsDialog = $('#settings-dialog'), micBox = $('#mic-settings');
 let testMic = null, testTimer = null;   // микрофон, открытый только для проверки
 
-$('#open-profile').onclick = () => { $('#open-settings').click(); $('#profile-name').focus(); };
-const soundBox = $('#sound-settings');
-function paintSounds() {
-  $('#sounds-volume').textContent = `${soundSettings.volume}%`;
-  $('#sounds-row').hidden = !soundSettings.on;
+// Разделы: слева список, справа одна страница. У больших страниц есть подразделы.
+const PAGES = { account: 'settings.account', voice: 'settings.voice', sounds: 'sounds.title', look: 'settings.look', language: 'settings.language' };
+const setScroll = $('.set-scroll');
+let page = 'account';
+function showPage(name) {
+  if (page !== name) stopTest();
+  page = name;
+  for (const s of setScroll.querySelectorAll('section')) s.hidden = s.dataset.page !== name;
+  for (const b of settingsDialog.querySelectorAll('.set-link[data-page]')) b.toggleAttribute('aria-current', b.dataset.page === name);
+  for (const s of settingsDialog.querySelectorAll('.set-subs')) s.hidden = s.dataset.for !== name;
+  $('#set-title').textContent = t(PAGES[name]);
+  setScroll.scrollTop = 0;
+  markPart();
 }
-soundBox.addEventListener('input', (e) => {
-  changeSounds(e.target.name === 'on' ? { on: e.target.checked } : { volume: Number(e.target.value) });
+const parts = () => [...setScroll.querySelectorAll('section:not([hidden]) h4[data-part]')];
+function markPart(name) {
+  const line = setScroll.getBoundingClientRect().top + 80;
+  const seen = parts().filter((h) => h.getBoundingClientRect().top <= line).at(-1) ?? parts()[0];
+  for (const b of settingsDialog.querySelectorAll('.set-subs button')) b.toggleAttribute('aria-current', b.dataset.part === (name ?? seen?.dataset.part));
+}
+let jumped = 0; // последний подраздел может не дойти до верха, поэтому после нажатия верим нажатию
+setScroll.addEventListener('scroll', () => { if (performance.now() - jumped > 150) markPart(); });
+for (const b of settingsDialog.querySelectorAll('nav [data-page]')) b.onclick = () => showPage(b.dataset.page);
+for (const b of settingsDialog.querySelectorAll('.set-subs button')) {
+  b.onclick = () => {
+    jumped = performance.now();
+    parts().find((h) => h.dataset.part === b.dataset.part)?.scrollIntoView({ block: 'start' });
+    markPart(b.dataset.part);
+  };
+}
+
+const soundBox = $('#sound-settings');
+const paintSounds = () => { $('#sounds-volume').textContent = `${soundSettings.volume}%`; };
+soundBox.addEventListener('input', ({ target }) => {
+  if (target.type === 'range') changeSounds({ volume: Number(target.value) });
+  else changeSounds({ off: SOUND_NAMES.filter((n) => (n === target.name ? !target.checked : soundSettings.off.includes(n))) });
   paintSounds();
 });
-soundBox.addEventListener('change', () => play('join')); // сразу слышно, как громко
+// Включили звук или сменили громкость — сразу слышно, что получилось.
+soundBox.addEventListener('change', ({ target }) => {
+  const name = target.type === 'range' ? SOUND_NAMES.find((n) => !soundSettings.off.includes(n)) : target.name;
+  if (name) play(name);
+});
 
-$('#open-settings').onclick = () => {
-  $('#profile-name').value = me.name;
-  $('#profile-error').textContent = '';
-  soundBox.querySelector('[name=on]').checked = soundSettings.on;
+function openSettings(name) {
+  editName(false);
+  for (const n of SOUND_NAMES) soundBox.querySelector(`[name=${n}]`).checked = !soundSettings.off.includes(n);
   soundBox.querySelector('[name=volume]').value = soundSettings.volume;
   paintSounds();
-  for (const name of ['echo', 'gain']) micField(name).checked = micSettings[name];
+  for (const n of ['echo', 'gain']) micField(n).checked = micSettings[n];
   micBox.querySelector(`[name=noise][value=${micSettings.noise}]`).checked = true;
   micField('volume').value = micSettings.volume;
   micField('strength').value = micSettings.strength;
@@ -1021,7 +1145,25 @@ $('#open-settings').onclick = () => {
   fillDevices();
   renderTest();
   settingsDialog.showModal();
+  showPage(name);
+  setScroll.focus();
+}
+$('#open-settings').onclick = () => openSettings(page);
+$('#open-profile').onclick = () => openSettings('account');
+settingsDialog.addEventListener('mousedown', (e) => { if (e.target === settingsDialog) settingsDialog.close(); });
+
+const themeNow = () => document.documentElement.dataset.theme;
+function paintTheme() {
+  const input = $(`#themes [value=${themeNow()}]`);
+  if (input) input.checked = true;
+  $('meta[name=theme-color]').content = getComputedStyle(document.documentElement).getPropertyValue('--deep').trim();
+}
+$('#themes').onchange = (e) => {
+  try { localStorage.setItem('theme', e.target.value); } catch { /* не запомнится */ }
+  document.documentElement.dataset.theme = e.target.value;
+  paintTheme();
 };
+paintTheme();
 function paintMic() {
   $('#mic-volume').textContent = `${micSettings.volume}%`;
   $('#mic-strength').textContent = `${micSettings.strength}%`;
@@ -1086,6 +1228,8 @@ function applyLanguage() {
   translatePage();
   makeFormats();
   for (const s of document.querySelectorAll('.language')) s.value = getLang();
+  $(`#languages [value=${getLang()}]`).checked = true;
+  $('#set-title').textContent = t(PAGES[page]);
   renderAuth();
   if (!me) return;
   const top = log.scrollTop, stick = atBottom();
@@ -1096,6 +1240,7 @@ function applyLanguage() {
   renderStage();
   renderTest();
   renderAttachments();
+  renderReply();
   if (settingsDialog.open) fillDevices();
   stickers.render();
   if (messages.length) renderLog();
@@ -1107,9 +1252,13 @@ for (const select of document.querySelectorAll('.language')) {
   select.append(...Object.entries(LANGS).map(([value, textContent]) => el('option', { value, textContent, lang: value })));
   select.onchange = () => { setLang(select.value); applyLanguage(); };
 }
-// Язык сменили в другой вкладке — меняем и здесь.
+$('#languages').append(...Object.entries(LANGS).map(([value, name]) => el('label', { className: 'check' },
+  el('input', { type: 'radio', name: 'language', value }), el('b', { textContent: name, lang: value }))));
+$('#languages').onchange = (e) => { setLang(e.target.value); applyLanguage(); };
+// Язык или тему сменили в другой вкладке — меняем и здесь.
 window.addEventListener('storage', (e) => {
   if (e.key === 'lang' && e.newValue) { setLang(e.newValue); applyLanguage(); }
+  if (e.key === 'theme' && $(`#themes [value="${CSS.escape(e.newValue ?? '')}"]`)) { document.documentElement.dataset.theme = e.newValue; paintTheme(); }
 });
 
 // ---------- запуск ----------

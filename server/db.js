@@ -95,6 +95,10 @@ export function openDb(dir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'sticker')) {
     db.exec('ALTER TABLE messages ADD COLUMN sticker TEXT REFERENCES stickers(id)');
   }
+  // Без внешнего ключа: если исходное сообщение удалят, ответ останется и покажет, что его больше нет.
+  if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'reply_to')) {
+    db.exec('ALTER TABLE messages ADD COLUMN reply_to INTEGER');
+  }
   if (!db.prepare('SELECT 1 FROM channels LIMIT 1').get()) {
     db.prepare('INSERT INTO channels (name, created_at) VALUES (?, ?)').run('общий', Date.now());
   }

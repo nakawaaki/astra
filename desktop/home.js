@@ -7,6 +7,7 @@ async function render() {
   state = await window.astra.get();
   const { text } = state;
   document.documentElement.lang = state.lang;
+  document.documentElement.dataset.theme = state.theme;
   for (const n of document.querySelectorAll('[data-t]')) n.textContent = text[n.dataset.t];
   const view = isPicker ? '#picker' : isPanel ? '#panel' : state.waiting ? '#waiting' : '#start';
   for (const v of ['#picker', '#panel', '#waiting', '#start']) $(v).hidden = v !== view;
