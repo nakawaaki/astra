@@ -58,6 +58,20 @@ jobs:
           }
           Write-Output "::error::Обновление не установилось (версия $v)"; exit 1
       - run: node test/live.js verify
+      - name: tunnel diagnostics
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_Process -Filter "name like 'cloudflared%' or name='Astra.exe'" | ForEach-Object { Write-Output "::notice::$($_.ProcessId) <- $($_.ParentProcessId) $($_.CreationDate) $($_.CommandLine)" }
+          $p = Start-Process desktop/vendor/cloudflared.exe -ArgumentList 'tunnel','--no-autoupdate','--url','http://127.0.0.1:3000' -RedirectStandardError cf.log -PassThru
+          Start-Sleep 25
+          $u = [regex]::Match((Get-Content cf.log -Raw), 'https://(?!api\.)[a-z0-9-]+\.trycloudflare\.com').Value
+          $n = ([uri]$u).Host
+          $a = Invoke-RestMethod "https://cloudflare-dns.com/dns-query?name=$n&type=A" -Headers @{accept='application/dns-json'}
+          Write-Output "::notice::отдельный туннель $u DNS $($a.Status) адресов $(@($a.Answer).Count)"
+          $log = (Get-Content cf.log | Select-Object -Last 14) -join '%0A'
+          Write-Output "::notice::$log"
+          Stop-Process $p
       - name: screenshot
         if: always()
         shell: pwsh

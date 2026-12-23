@@ -50,6 +50,7 @@ try {
     if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(address)) throw new Error('Странный адрес');
     const nonce = randomBytes(24).toString('base64url');
     const { hostname } = new URL(address);
+    note(`Адрес: ${address}`);
     const why = new Map();
     const count = (k) => { why.set(k, (why.get(k) ?? 0) + 1); return null; };
     const doh = async (server) => {
